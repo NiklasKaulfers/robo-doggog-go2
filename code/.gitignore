@@ -2,6 +2,11 @@
 # photos of the person to follow (relative to this folder)
 res/target/
 
+# photos and labels of tennis balls, for checking the detection and training a model
+res/balls/
+# the dataset, the training runs and the training environment of tools/ball-training
+ball-training-work/
+
 # build output and debug frames written by `app --debug`
 build/
 debug/

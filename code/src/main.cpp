@@ -23,7 +23,7 @@ namespace logging = robo::sdk::logging;
 static constexpr long DEFAULT_LOG_MAX_MB = 256;
 
 static void usage(const char* program) {
-    std::cout << "usage: " << program << " [photos-folder] [--target DIR] [--debug DIR] [--balls] [--no-target] [--log-db FILE] [--log-max-mb N]\n"
+    std::cout << "usage: " << program << " [photos-folder] [--target DIR] [--debug DIR] [--balls] [--record DIR] [--no-target] [--log-db FILE] [--log-max-mb N]\n"
               << "\n"
               << "  photos-folder, --target DIR  photos (jpg/png) of the person to follow. Only the\n"
               << "                               person whose face matches them is followed. Defaults\n"
@@ -33,6 +33,9 @@ static void usage(const char* program) {
               << "                               (tracks, faces, clothing regions, similarities, or\n"
               << "                               the ball and its distance)\n"
               << "  --balls                      follow tennis balls even if there are photos\n"
+              << "  --record DIR                 save the camera's pictures, as they are, to DIR once a\n"
+              << "                               second (at most 1000 per run), to train the ball model\n"
+              << "                               on. They may show people\n"
               << "  --no-target                  ignore ./res/target and follow the first person seen,\n"
               << "                               learning their face and clothes from the camera\n"
               << "  --log-db FILE                where the log is saved until it is uploaded\n"
@@ -69,6 +72,7 @@ int main(int argc, char** argv)
 {
     std::string targetImages;
     std::string debugDir;
+    std::string recordDir;
     std::string logDb = "logs/robo.db";
     long logMaxMb = DEFAULT_LOG_MAX_MB;
     bool noTarget = false;
@@ -82,6 +86,8 @@ int main(int argc, char** argv)
             targetImages = argv[++i];
         } else if (arg == "--debug" && i + 1 < argc) {
             debugDir = argv[++i];
+        } else if (arg == "--record" && i + 1 < argc) {
+            recordDir = argv[++i];
         } else if (arg == "--log-db" && i + 1 < argc) {
             logDb = argv[++i];
         } else if (arg == "--log-max-mb" && i + 1 < argc) {
@@ -156,7 +162,7 @@ int main(int argc, char** argv)
     }
     control.printStatus();
 
-    examples::FollowPerson trick(control, targetImages, debugDir, ballMode);
+    examples::FollowPerson trick(control, targetImages, debugDir, ballMode, recordDir);
     trick.run();
 
     //examples::SitStandApproach trick(control);

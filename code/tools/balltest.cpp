@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -445,6 +446,94 @@ int main(int argc, char** argv) {
         }
         check(travelled == 0 && w.x == before, "a ball that is picked up: the robot does not walk on, it stops");
         check(planner.phase() == BallPlanner::Phase::Waiting, "and waits for the next ball");
+    }
+
+    std::cout << "6. the trained model: the parts that don't need one" << std::endl;
+    {
+        check(ml::BallDetector::predictionCount(640) == 8400 && ml::BallDetector::predictionCount(1280) == 33600,
+              "a YOLO model gives 8400 predictions at 640 and 33600 at 1280");
+
+        // a frame is fitted into the square without stretching it: scaled, centered, gray borders
+        cv::Mat frame(H, W, CV_8UC3, cv::Scalar(10, 20, 30));
+        cv::rectangle(frame, cv::Rect(600, 300, 20, 20), cv::Scalar(255, 255, 255), cv::FILLED);
+        ml::BallDetector::Letterbox box;
+        const cv::Mat boxed = ml::BallDetector::letterbox(frame, 640, box);
+        check(boxed.size() == cv::Size(640, 640) && boxed.type() == CV_8UC3, "the model input is square, 3 channels");
+        check(std::abs(box.scale - 0.5f) < 1e-6f && box.pad == cv::Point2f(0, 140), "a 1280x720 frame is scaled by 0.5 and padded 140 px top and bottom");
+        check(boxed.at<cv::Vec3b>(10, 300) == cv::Vec3b(114, 114, 114), "the padding is the gray YOLO is trained with");
+        check(boxed.at<cv::Vec3b>(320, 100) == cv::Vec3b(10, 20, 30), "the picture is not stretched or shifted");
+        check(boxed.at<cv::Vec3b>(140 + 155, 305)[0] > 200, "a marker lands where scale and padding say (300..310, 290..300)");
+
+        // a model output with known predictions, in the model's pixels (640 square)
+        struct Prediction { float x, y, w, h, score; };
+        const std::vector<Prediction> predictions = {
+            {320, 320, 40, 40, 0.90f},   // a ball in the middle of the picture: frame (640, 360), radius 40
+            {322, 320, 40, 40, 0.80f},   // the same ball again, slightly off: has to go
+            {100, 200, 20, 20, 0.60f},   // another one, frame (200, 120), radius 20
+            {500, 400, 30, 30, 0.20f},   // not sure enough
+        };
+        const int N = 8400;
+        const auto output = [&](bool attributesFirst) {
+            const int sizes[3] = {1, attributesFirst ? 5 : N, attributesFirst ? N : 5};
+            cv::Mat out(3, sizes, CV_32F, cv::Scalar(0));
+            float* data = out.ptr<float>();
+            for (size_t i = 0; i < predictions.size(); i++) {
+                const float values[5] = {predictions[i].x, predictions[i].y, predictions[i].w, predictions[i].h, predictions[i].score};
+                for (int a = 0; a < 5; a++) data[attributesFirst ? a * N + static_cast<int>(i) : static_cast<int>(i) * 5 + a] = values[a];
+            }
+            return out;
+        };
+        for (const bool attributesFirst : {true, false}) {
+            const auto balls = ml::BallDetector::decode(output(attributesFirst), box, 0.35f, 0.45f);
+            const std::string layout = attributesFirst ? "1 x 5 x 8400" : "1 x 8400 x 5";
+            check(balls.size() == 2, "output " + layout + ": two balls (the double and the unsure one are gone), found " + std::to_string(balls.size()));
+            if (balls.size() == 2) {
+                check(cv::norm(balls[0].center - cv::Point2f(640, 360)) < 0.01 && std::abs(balls[0].radius - 40) < 0.01f && std::abs(balls[0].score - 0.9f) < 1e-5f,
+                      "  the first is where the letterbox says: (640, 360), radius 40, score 0.9");
+                check(cv::norm(balls[1].center - cv::Point2f(200, 120)) < 0.01 && std::abs(balls[1].radius - 20) < 0.01f, "  and the second at (200, 120), radius 20");
+            }
+        }
+        {
+            // the stock COCO model: 4 + 80 attributes, only "sports ball" (class 32) is a ball, a
+            // person scoring higher on the same spot is not
+            const int sizes[3] = {1, 84, N};
+            cv::Mat coco(3, sizes, CV_32F, cv::Scalar(0));
+            float* data = coco.ptr<float>();
+            for (int a = 0; a < 4; a++) data[a * N + 0] = std::vector<float>{320, 320, 40, 40}[a];
+            data[4 * N + 0] = 0.95f;            // class 0, person
+            data[(4 + 32) * N + 0] = 0.80f;     // class 32, sports ball
+            for (int a = 0; a < 4; a++) data[a * N + 1] = std::vector<float>{100, 200, 60, 60}[a];
+            data[4 * N + 1] = 0.99f;            // a person only
+            const auto balls = ml::BallDetector::decode(coco, box, 0.35f, 0.45f);
+            check(balls.size() == 1 && std::abs(balls[0].score - 0.8f) < 1e-5f && cv::norm(balls[0].center - cv::Point2f(640, 360)) < 0.01,
+                  "a 80-class COCO output: the sports ball is found, the person is not (found " + std::to_string(balls.size()) + ")");
+        }
+        const int wrong4[3] = {1, 4, N};
+        const int wrongBatch[3] = {2, 5, N};
+        check(ml::BallDetector::decode(cv::Mat(3, wrong4, CV_32F, cv::Scalar(1)), box, 0.35f, 0.45f).empty(), "an output without a score is not used");
+        check(ml::BallDetector::decode(cv::Mat(3, wrongBatch, CV_32F, cv::Scalar(1)), box, 0.35f, 0.45f).empty(), "nor one with a batch of 2");
+        check(ml::BallDetector::decode(cv::Mat(5, N, CV_32F, cv::Scalar(1)), box, 0.35f, 0.45f).empty(), "nor a flat one");
+        check(ml::BallDetector::decode(cv::Mat(), box, 0.35f, 0.45f).empty(), "nor an empty one");
+        check(ml::BallDetector::decode(cv::Mat(3, std::vector<int>{1, 5, N}.data(), CV_8U, cv::Scalar(1)), box, 0.35f, 0.45f).empty(), "nor one that is not float");
+    }
+    {
+        // no model, or one that can't be used: the color detection takes over, never nothing
+        namespace fs = std::filesystem;
+        const fs::path folder = fs::temp_directory_path() / ("balltest-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        fs::create_directories(folder / "none");
+        fs::create_directories(folder / "broken");
+        std::ofstream((folder / "broken" / ml::BallDetector::MODEL_FILE).string()) << "this is not a model";
+
+        cv::Mat frame = room();
+        drawBall(frame, cv::Point2f(500, 450), 30);
+        for (const char* name : {"none", "broken"}) {
+            ml::BallDetector fallback;
+            const bool loaded = fallback.loadModel((folder / name).string());
+            check(!loaded && !fallback.usesModel() && fallback.description() == "color", std::string(name) + " model: not used, color detection says so");
+            check(fallback.detect(frame).size() == 1, std::string("  and it still finds the ball"));
+        }
+        std::error_code ignored;
+        fs::remove_all(folder, ignored);
     }
 
     if (failures) {

@@ -99,6 +99,11 @@ target_link_libraries(facetest recognition ${OpenCV_LIBS})
 add_executable(balltest tools/balltest.cpp)
 target_link_libraries(balltest following ${OpenCV_LIBS})
 
+# runs the ball detection over photos and counts what it finds against their labels, to
+# compare the color detection with a trained model, runs without the robot
+add_executable(ballcheck tools/ballcheck.cpp)
+target_link_libraries(ballcheck following ${OpenCV_LIBS})
+
 # self-test of the tracking logic with drawn people, runs without the robot
 add_executable(trackertest tools/trackertest.cpp)
 target_link_libraries(trackertest recognition ${OpenCV_LIBS})

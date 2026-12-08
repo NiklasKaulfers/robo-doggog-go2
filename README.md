@@ -15,6 +15,7 @@ Build on the Go2's Jetson (inside the devcontainer), then from the `code` folder
 ./build/app                       # follows the person in ./res/target, or a tennis ball if there are no photos
 ./build/app /path/to/photos       # photos of the person to follow
 ./build/app --balls               # follow a tennis ball even if there are photos
+./build/app --balls --record ./rec  # also save the camera's pictures, to train the ball model on
 ./build/app --no-target           # ignore ./res/target, follow the first person seen
 ./build/app --debug ./debug       # also write an annotated camera frame per second
 ```
@@ -62,11 +63,15 @@ another person, and the app warns about it when loading.
   not take over. If the ball leaves through the side of the picture, the robot turns
   toward that side for 1.5 s; if it vanishes in the middle (reached, covered, picked up)
   or the time is up, the robot stands still and waits for the next ball. The ball is
-  found by its color and shape (not a model), so it works from about 2.5 m, and any
-  round thing of the same yellow-green (a lime, a highlighter cap) is a ball too;
-  the color range is at the top of `code/src/ml/BallDetector.cpp` if the lighting needs
-  it. Everything else (remote controller, stairs, watchdogs, avoidance) is the same as
-  when following a person.
+  found by its color and shape, so it works from about 2.5 m, and any round thing of
+  the same yellow-green (a lime, a highlighter cap) is a ball too. On real photos of
+  balls it finds about half: not olive balls on grass, not faded white ones. A model trained
+  on photos of your ball does better: put the photos (HEIC from a phone is fine) in
+  `code/res/balls/`, label them, and run `tools/ball-training/train.sh`; the model it makes,
+  `code/res/ball_detector.onnx`, is used instead as soon as it is there. `ballcheck` counts what
+  the detection finds and misses on labelled photos. Step by step:
+  [docs/ball-model.md](docs/ball-model.md). Everything else (remote controller, stairs,
+  watchdogs, avoidance) is the same as when following a person.
 - **Someone steps in front / people cross**: the clothes of the person being followed
   are compared every frame. If they stop looking like the target's for half a second,
   the target is dropped and searched for. A face that clearly isn't the target's drops
@@ -122,7 +127,7 @@ code/src/tracking/    TargetTracker (who to follow: tracks everyone, accumulates
                       evidence, picks and keeps the target), CameraGeometry
 code/src/follow/      FollowPlanner (following and searching: Following, Pursue, LookAround, Sweep, GaveUp; no robot needed)
 code/src/tricks/      FollowPerson (robot glue: camera, remote, watchdogs, stairs), Explore (roaming), TurnToPerson, SitStandApproach
-code/tools/           facecheck (check photos), facetest, balltest, trackertest, appearancetest, maptest, exploretest, followtest (offline self-tests)
+code/tools/           facecheck (check photos), facetest, balltest, ballcheck (ball detection on labelled photos), trackertest, appearancetest, maptest, exploretest, followtest (offline self-tests)
 code/res/             models: movenet-multipose.tflite, face_detection_yunet_2022mar.onnx, face_detection_yunet_2023mar.onnx (fallback for OpenCV 5), face_recognition_sface_2021dec.onnx
 ```
 

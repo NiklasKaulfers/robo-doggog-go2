@@ -4,6 +4,9 @@
 /Users/niklaskaulfers/RiderProjects/robo-doggog-go2/code/build-tools/CMakeFiles/following.dir
 /Users/niklaskaulfers/RiderProjects/robo-doggog-go2/code/build-tools/CMakeFiles/logtest.dir
 /Users/niklaskaulfers/RiderProjects/robo-doggog-go2/code/build-tools/CMakeFiles/facecheck.dir
+/Users/niklaskaulfers/RiderProjects/robo-doggog-go2/code/build-tools/CMakeFiles/facetest.dir
+/Users/niklaskaulfers/RiderProjects/robo-doggog-go2/code/build-tools/CMakeFiles/balltest.dir
+/Users/niklaskaulfers/RiderProjects/robo-doggog-go2/code/build-tools/CMakeFiles/ballcheck.dir
 /Users/niklaskaulfers/RiderProjects/robo-doggog-go2/code/build-tools/CMakeFiles/trackertest.dir
 /Users/niklaskaulfers/RiderProjects/robo-doggog-go2/code/build-tools/CMakeFiles/appearancetest.dir
 /Users/niklaskaulfers/RiderProjects/robo-doggog-go2/code/build-tools/CMakeFiles/maptest.dir

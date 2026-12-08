@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <ctime>
 #include <filesystem>
 #include <iomanip>
 #include <random>
@@ -38,15 +39,18 @@ static constexpr float STAIR_MAX_ROLL = 0.35f;      // ~20 degrees
 static constexpr float MIN_CONFIDENCE = 0.15f;
 // how often a debug frame is written
 static constexpr auto DEBUG_FRAME_INTERVAL = std::chrono::milliseconds(1000);
+// how often a camera frame is recorded, and how many at most per run (about 150 MB)
+static constexpr auto RECORD_INTERVAL = std::chrono::milliseconds(1000);
+static constexpr int MAX_RECORDED_FRAMES = 1000;
 // watchdog (s): odometry older than this stops the robot. (A stale height map is handled
 // by the FollowPlanner: it only turns then.)
 static constexpr float STATE_TIMEOUT = 0.5f;
 // fixed period of the run loop; the sample counts above (e.g. 3 samples = 0.3 s) assume it
 static constexpr auto LOOP_PERIOD = std::chrono::milliseconds(100);
 
-FollowPerson::FollowPerson(core::Control& control, std::string targetImages, std::string debugDir, bool ballMode)
+FollowPerson::FollowPerson(core::Control& control, std::string targetImages, std::string debugDir, bool ballMode, std::string recordDir)
     : roboControl(control), targetImages(std::move(targetImages)), planner(obstacleMap, std::random_device {}()),
-      debugDir(std::move(debugDir)), ballMode(ballMode) {
+      debugDir(std::move(debugDir)), ballMode(ballMode), recordDir(std::move(recordDir)) {
     videoClient.Init();
     mapSubscriber.init();
 }
@@ -97,6 +101,8 @@ void FollowPerson::runWithMultipose() {
     movenet::Multipose detector;
     if (ballMode) {
         logging::info("FollowPerson", "following tennis balls");
+        // the trained model if there is one, else the color of the ball (logged which)
+        ballDetector.loadModel("./res");
     } else {
         if (!detector.init()) return;
 
@@ -120,6 +126,18 @@ void FollowPerson::runWithMultipose() {
             debugDir.clear();
         } else {
             logging::info("FollowPerson", logging::text("writing debug frames to ", debugDir));
+        }
+    }
+
+    if (!recordDir.empty()) {
+        std::error_code error;
+        std::filesystem::create_directories(recordDir, error);
+        if (error) {
+            logging::warn("FollowPerson", logging::text("cannot create ", recordDir, ": ", error.message(), ", recording off"));
+            recordDir.clear();
+        } else {
+            logging::info("FollowPerson", logging::text("recording the camera to ", recordDir, " once a second, at most ", MAX_RECORDED_FRAMES,
+                                                        " frames (they may show people)"));
         }
     }
 
@@ -218,6 +236,7 @@ void FollowPerson::runWithMultipose() {
         }
 
         const auto now = std::chrono::steady_clock::now();
+        if (!recordDir.empty()) recordFrame(ballMode ? ballFrame : detector.frame(), now);
         if (ballMode) {
             const auto& step = ballPlanner.step(ballDetector.detect(ballFrame), ballFrame.cols, now);
             if (step.phase != lastBallPhase) {
@@ -254,6 +273,22 @@ void FollowPerson::saveDebugFrame(const cv::Mat& frame, std::chrono::steady_cloc
     const auto path = std::filesystem::path(debugDir) / name.str();
     if (!cv::imwrite(path.string(), annotated, {cv::IMWRITE_JPEG_QUALITY, 80}))
         logging::warn("FollowPerson", logging::text("could not write ", path));
+}
+
+void FollowPerson::recordFrame(const cv::Mat& frame, std::chrono::steady_clock::time_point now) {
+    if (frame.empty() || recordedCount >= MAX_RECORDED_FRAMES || now - lastRecordedFrame < RECORD_INTERVAL) return;
+    lastRecordedFrame = now;
+
+    // named by the time, so a later run doesn't overwrite an earlier one, and by the count, so
+    // a clock that was set back doesn't overwrite one of this run
+    const auto path = std::filesystem::path(recordDir) / ("rec_" + std::to_string(std::time(nullptr)) + "_" + std::to_string(recordedCount) + ".jpg");
+    if (!cv::imwrite(path.string(), frame, {cv::IMWRITE_JPEG_QUALITY, 92})) {
+        logging::warn("FollowPerson", logging::text("could not write ", path, ", recording off"));
+        recordDir.clear();
+        return;
+    }
+    if (++recordedCount == MAX_RECORDED_FRAMES)
+        logging::info("FollowPerson", logging::text("recorded ", MAX_RECORDED_FRAMES, " frames, recording stops"));
 }
 
 void FollowPerson::drive(float x, float z) {

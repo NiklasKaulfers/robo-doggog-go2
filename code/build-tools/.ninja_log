@@ -6,8 +6,8 @@
 496	549	1795697503022961824	liblogging.a	40a56b195a647dcd
 4	577	1795697522233751089	CMakeFiles/logtest.dir/tools/logtest.cpp.o	9c4eae03079f3e65
 577	625	1795697522807214373	logtest	4e977a0ad5cbe19b
-1	104	1795699006154613180	build.ninja	3e80511d1e56ef70
-1	104	1795699006153765840	/Users/niklaskaulfers/RiderProjects/robo-doggog-go2/code/build-tools/cmake_install.cmake	3e80511d1e56ef70
+1	104	1796720431938150815	build.ninja	3e80511d1e56ef70
+1	104	1796720431937044223	/Users/niklaskaulfers/RiderProjects/robo-doggog-go2/code/build-tools/cmake_install.cmake	3e80511d1e56ef70
 6	484	1795697550478926283	CMakeFiles/navigation.dir/src/core/ObstacleMap.cpp.o	a2ca67161a99b7f5
 6	487	1795697550479113868	CMakeFiles/navigation.dir/src/core/ExplorePlanner.cpp.o	c383c0efae16d4
 5	964	1795696093513344061	CMakeFiles/recognition.dir/src/ml/Appearance.cpp.o	e603124f26552a74
@@ -29,3 +29,12 @@
 797	856	1795697551270125930	trackertest	e6e26401e4bba66f
 7	1307	1795696093515569746	CMakeFiles/followtest.dir/tools/followtest.cpp.o	22e900ee371cdede
 848	902	1795697551321114712	followtest	58a9b4f77bb27072
+8	660	1796720439153103401	CMakeFiles/following.dir/src/follow/BallPlanner.cpp.o	d4efa28748010c6d
+8	791	1796720439152930108	CMakeFiles/following.dir/src/follow/FollowPlanner.cpp.o	b4dc5c9eeee3a54b
+8	808	1796720439153280528	CMakeFiles/ballcheck.dir/tools/ballcheck.cpp.o	fd0c54d8792e216f
+7	816	1796720439152140269	CMakeFiles/recognition.dir/src/ml/BallDetector.cpp.o	428553ebc202296f
+8	824	1796720439152753648	CMakeFiles/recognition.dir/src/tracking/TargetTracker.cpp.o	89f2b22e84f74e36
+7	853	1796720439152549730	CMakeFiles/recognition.dir/src/ml/FaceRecognizer.cpp.o	aca7e49941bdf541
+853	910	1796720439997872824	librecognition.a	2ec0d2ccd60ef042
+910	959	1796720440054912230	libfollowing.a	ec3b01eec23db656
+959	1009	1796720440103642154	ballcheck	9975e1accca6bf6f

@@ -57,11 +57,19 @@ class FollowPerson {
     ml::BallDetector ballDetector;
     follow::BallPlanner ballPlanner;
 
+    // folder where the raw camera frames are saved, to train the ball model on the robot's own
+    // camera, empty = off
+    std::string recordDir;
+    std::chrono::steady_clock::time_point lastRecordedFrame;
+    int recordedCount = 0;
+
 public:
 
     // with targetImages only the person shown in the photos in that folder is followed;
-    // with ballMode a tennis ball is followed and targetImages is not used
-    explicit FollowPerson(core::Control& control, std::string targetImages = "", std::string debugDir = "", bool ballMode = false);
+    // with ballMode a tennis ball is followed and targetImages is not used; with recordDir the
+    // camera frames are saved there (once a second)
+    explicit FollowPerson(core::Control& control, std::string targetImages = "", std::string debugDir = "", bool ballMode = false,
+                          std::string recordDir = "");
 
     void run();
 
@@ -78,6 +86,8 @@ private:
     static void collectDetections(const ml::movenet::Multipose& detector, std::vector<ml::PersonDetection>& out);
     // writes an annotated frame to debugDir now and then
     void saveDebugFrame(const cv::Mat& frame, std::chrono::steady_clock::time_point now);
+    // writes the frame as it is to recordDir now and then
+    void recordFrame(const cv::Mat& frame, std::chrono::steady_clock::time_point now);
     // detects stairs from body tilt and height change, the gait itself is left to the robot
     void updateStairMode(int& stairSamples, float& levelHeight);
 };
