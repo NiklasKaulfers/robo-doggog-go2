@@ -138,11 +138,17 @@ namespace robo::sdk::core
 
     bool Control::standup()
     {
-        bool ret = true;
-        ret &= client.RecoveryStand();
-        ret &= client.BalanceStand();
-        ret &= client.FreeWalk();
-        return ret;
+        // SportClient calls return 0 on success and an SDK error code otherwise
+        bool ok = true;
+        const auto check = [&ok](const char* step, int32_t code) {
+            if (code == 0) return;
+            logging::error("Control", std::string("standup: ") + step + " failed, code " + std::to_string(code));
+            ok = false;
+        };
+        check("RecoveryStand", client.RecoveryStand());
+        check("BalanceStand", client.BalanceStand());
+        check("FreeWalk", client.FreeWalk());
+        return ok;
     }
 
     bool Control::sitdown() {
