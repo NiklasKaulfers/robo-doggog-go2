@@ -11,8 +11,10 @@ namespace logging = robo::sdk::logging;
 
 using namespace robo::sdk::ml;
 
-// https://github.com/opencv/opencv_zoo, the 2022 YuNet also runs on OpenCV < 4.8
-static constexpr const char* DETECTION_MODEL = "face_detection_yunet_2022mar.onnx";
+// https://github.com/opencv/opencv_zoo. The first model that actually runs is used: the
+// 2022 YuNet also runs on OpenCV < 4.8 but not on OpenCV 5 (the first detect() throws
+// "required output 'cls_8' is not found"), the 2023 one needs OpenCV >= 4.8
+static constexpr const char* DETECTION_MODELS[] = {"face_detection_yunet_2022mar.onnx", "face_detection_yunet_2023mar.onnx"};
 static constexpr const char* RECOGNITION_MODEL = "face_recognition_sface_2021dec.onnx";
 // detector score needed for a face; inside a head region a lower one is fine, the pose
 // detector already says there is a head
@@ -37,15 +39,45 @@ static constexpr float LEARNED_NOVELTY = 0.92f;
 static constexpr float LEARN_THRESHOLD = 0.45f;
 
 bool FaceRecognizer::init(const std::string& resourceDir) {
-    const auto detectionModel = (std::filesystem::path(resourceDir) / DETECTION_MODEL).string();
+    detector.release();
+    recognizer.release();
+    detectorModel.clear();
+
     const auto recognitionModel = (std::filesystem::path(resourceDir) / RECOGNITION_MODEL).string();
     try {
-        detector = cv::FaceDetectorYN::create(detectionModel, "", cv::Size(320, 320), DETECTION_SCORE, NMS_THRESHOLD);
         recognizer = cv::FaceRecognizerSF::create(recognitionModel, "");
     } catch (const cv::Exception& e) {
         logging::error("FaceRecognizer", logging::text("unable to load the face models from ", resourceDir, ": ", e.what()));
         return false;
     }
+
+    // loading a model doesn't show whether it runs on this OpenCV, only running it does
+    // (without that, every frame fails with the same error and no face is ever found).
+    // A blank image is enough, the network runs the same on it
+    const cv::Mat blank(160, 160, CV_8UC3, cv::Scalar::all(127));
+    std::string failures;
+    for (const char* name : DETECTION_MODELS) {
+        const auto path = std::filesystem::path(resourceDir) / name;
+        if (!std::filesystem::exists(path)) continue;
+        try {
+            auto candidate = cv::FaceDetectorYN::create(path.string(), "", blank.size(), DETECTION_SCORE, NMS_THRESHOLD);
+            cv::Mat faces;
+            candidate->detect(blank, faces);
+            detector = candidate;
+            detectorModel = name;
+            break;
+        } catch (const cv::Exception& e) {
+            logging::warn("FaceRecognizer", logging::text(name, " does not run on OpenCV ", CV_VERSION, ": ", e.what()));
+            failures += std::string("\n  ") + name + ": " + e.what();
+        }
+    }
+    if (!detector) {
+        logging::error("FaceRecognizer", failures.empty()
+                       ? logging::text("no face detection model (face_detection_yunet_*.onnx) in ", resourceDir)
+                       : logging::text("no face detection model in ", resourceDir, " runs on OpenCV ", CV_VERSION, ":", failures));
+        return false;
+    }
+    logging::info("FaceRecognizer", logging::text("face detection with ", detectorModel, " on OpenCV ", CV_VERSION));
     return true;
 }
 

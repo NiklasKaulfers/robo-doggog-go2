@@ -49,6 +49,8 @@ target_link_libraries(logging PRIVATE robo_sqlite3 PUBLIC Threads::Threads)
 # recognition code that only needs OpenCV, shared by the app and the offline tools
 add_library(recognition STATIC
         src/ml/PersonDetection.h
+        src/ml/BallDetector.cpp
+        src/ml/BallDetector.h
         src/ml/FaceRecognizer.cpp
         src/ml/FaceRecognizer.h
         src/ml/Appearance.cpp
@@ -74,6 +76,8 @@ target_link_libraries(navigation logging)
 add_library(following STATIC
         src/follow/FollowPlanner.cpp
         src/follow/FollowPlanner.h
+        src/follow/BallPlanner.cpp
+        src/follow/BallPlanner.h
 )
 target_link_libraries(following recognition navigation ${OpenCV_LIBS})
 
@@ -84,6 +88,16 @@ target_link_libraries(logtest logging)
 # checks the reference photos of the person to follow, runs without the robot
 add_executable(facecheck tools/facecheck.cpp)
 target_link_libraries(facecheck recognition ${OpenCV_LIBS})
+
+# self-test of the face detector setup: the YuNet model in ./res has to run on the
+# installed OpenCV, runs without the robot
+add_executable(facetest tools/facetest.cpp)
+target_link_libraries(facetest recognition ${OpenCV_LIBS})
+
+# self-test of the tennis ball mode: finding drawn balls and following a simulated one,
+# needs neither the robot nor the models
+add_executable(balltest tools/balltest.cpp)
+target_link_libraries(balltest following ${OpenCV_LIBS})
 
 # self-test of the tracking logic with drawn people, runs without the robot
 add_executable(trackertest tools/trackertest.cpp)

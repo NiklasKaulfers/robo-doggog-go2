@@ -66,8 +66,12 @@ public:
     static constexpr float MIN_LEARN_FACE_SIZE = 40;
     static constexpr float MIN_LEARN_QUALITY = 0.9f;
 
-    // loads the models, resourceDir is the folder holding the .onnx files
+    // loads the models, resourceDir is the folder holding the .onnx files. The face
+    // detector is run once to see that it works on the installed OpenCV, and a second
+    // model is tried when it doesn't; false (and an error logged) when none runs
     bool init(const std::string& resourceDir = "./res");
+    // the face detection model in use, empty before init()
+    const std::string& detectorModelName() const { return detectorModel; }
 
     // enrolls the largest face of every jpg/png in the folder; returns how many
     int enrollFolder(const std::string& folder);
@@ -101,6 +105,7 @@ private:
 
     cv::Ptr<cv::FaceDetectorYN> detector;
     cv::Ptr<cv::FaceRecognizerSF> recognizer;
+    std::string detectorModel;
     std::vector<Reference> references;
     std::deque<cv::Mat> learned;
 

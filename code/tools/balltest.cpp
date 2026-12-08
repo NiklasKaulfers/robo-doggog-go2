@@ -1,0 +1,456 @@
+// Self-test of the tennis ball mode: BallDetector on drawn pictures and BallPlanner with
+// a simulated robot that "sees" a ball through the real detector. Unlike faces, a ball
+// can be drawn, so the whole chain from picture to speed is tested. Needs only OpenCV,
+// no models and no robot.
+//
+//   balltest [--out DIR]
+//
+// --out DIR  also writes the pictures of the detector tests (balls found, circled) to DIR
+//
+// Exit code 0 when all checks pass.
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <iostream>
+#include <string>
+#include <vector>
+#include "opencv2/imgcodecs.hpp"
+#include "opencv2/imgproc.hpp"
+#include "../src/follow/BallPlanner.h"
+#include "../src/ml/BallDetector.h"
+#include "../src/tracking/CameraGeometry.h"
+
+using namespace robo::sdk;
+using follow::BallPlanner;
+using ml::Ball;
+using tracking::CameraGeometry;
+
+static int failures = 0;
+
+static void check(bool condition, const std::string& what) {
+    std::cout << (condition ? "  ok    " : "  FAIL  ") << what << std::endl;
+    if (!condition) failures++;
+}
+
+static const int W = 1280, H = 720;
+
+// the color of a tennis ball (optic yellow) at a brightness, as BGR
+static cv::Scalar felt(int value = 230) {
+    cv::Mat hsv(1, 1, CV_8UC3, cv::Scalar(35, 200, value)), bgr;
+    cv::cvtColor(hsv, bgr, cv::COLOR_HSV2BGR);
+    const auto p = bgr.at<cv::Vec3b>(0, 0);
+    return cv::Scalar(p[0], p[1], p[2]);
+}
+
+// a living-room floor and wall with a bit of noise
+static cv::Mat room() {
+    cv::Mat frame(H, W, CV_8UC3, cv::Scalar(140, 150, 160));
+    cv::rectangle(frame, cv::Rect(0, H / 2, W, H / 2), cv::Scalar(70, 100, 140), cv::FILLED);
+    cv::Mat noise(H, W, CV_8UC3);
+    cv::randn(noise, cv::Scalar::all(0), cv::Scalar::all(4));
+    cv::add(frame, noise, frame);
+    return frame;
+}
+
+// a ball with its white seam
+static void drawBall(cv::Mat& frame, cv::Point2f center, float radius, float seamShare = 1.0f / 16) {
+    cv::circle(frame, center, static_cast<int>(std::lround(radius)), felt(), cv::FILLED, cv::LINE_AA);
+    if (radius >= 10) {
+        const int seam = std::max(1, static_cast<int>(radius * seamShare));
+        cv::ellipse(frame, center + cv::Point2f(-radius * 0.9f, 0), cv::Size(static_cast<int>(radius * 0.8f), static_cast<int>(radius * 0.9f)),
+                    0, -60, 60, cv::Scalar(235, 240, 240), seam, cv::LINE_AA);
+        cv::ellipse(frame, center + cv::Point2f(radius * 0.9f, 0), cv::Size(static_cast<int>(radius * 0.8f), static_cast<int>(radius * 0.9f)),
+                    0, 120, 240, cv::Scalar(235, 240, 240), seam, cv::LINE_AA);
+    }
+}
+
+// a ball of the planner's size seen from where the robot is (x forward, y left, yaw to the
+// left, meters and radians); nothing when it is outside the camera's view or too close
+// to be seen. The inverse of CameraGeometry::angle() and BallPlanner::distanceOf()
+struct World {
+    float x = 0, y = 0, yaw = 0;
+    float ballX = 3, ballY = 0;
+
+    float distance() const { return std::hypot(ballX - x, ballY - y); }
+    float bearing() const { return CameraGeometry::wrapAngle(std::atan2(ballY - y, ballX - x) - yaw); }
+
+    bool draw(cv::Mat& frame) const {
+        const float bearing = this->bearing(), distance = this->distance();
+        if (std::abs(bearing) > CameraGeometry::FOV / 2 || distance < 0.3f) return false;
+        const float angle = BallPlanner::BALL_DIAMETER / distance;
+        const float radius = angle * W / (2 * CameraGeometry::FOV);
+        const float cx = (0.5f - bearing / CameraGeometry::FOV) * W;
+        drawBall(frame, cv::Point2f(cx, H * 0.6f), radius);
+        return true;
+    }
+};
+
+static std::string outDir;
+static int pictureCount = 0;
+
+static void save(const cv::Mat& frame, const std::vector<Ball>& balls, const std::string& name) {
+    if (outDir.empty()) return;
+    cv::Mat annotated = frame.clone();
+    for (const auto& b : balls) cv::circle(annotated, b.center, static_cast<int>(b.radius) + 4, cv::Scalar(0, 0, 255), 2);
+    std::filesystem::create_directories(outDir);
+    cv::imwrite((std::filesystem::path(outDir) / (std::to_string(++pictureCount) + "-" + name + ".png")).string(), annotated);
+}
+
+using Clock = BallPlanner::Clock;
+
+// frames of a simulated ball at the given places
+static std::vector<Ball> at(float cx, float radius) {
+    Ball b;
+    b.center = cv::Point2f(cx, H * 0.6f);
+    b.radius = radius;
+    b.score = 1;
+    return {b};
+}
+
+// the radius a ball has at this distance
+static float radiusAt(float distance) {
+    return BallPlanner::BALL_DIAMETER / distance * W / (2 * CameraGeometry::FOV);
+}
+
+int main(int argc, char** argv) {
+    for (int i = 1; i < argc; i++) {
+        if (std::string(argv[i]) == "--out" && i + 1 < argc) outDir = argv[++i];
+        else {
+            std::cerr << "usage: balltest [--out DIR]" << std::endl;
+            return 1;
+        }
+    }
+    cv::theRNG().state = 12345;
+    ml::BallDetector detector;
+
+    std::cout << "1. the detector finds a ball in a picture" << std::endl;
+    {
+        cv::Mat frame = room();
+        drawBall(frame, cv::Point2f(400, 450), 30);
+        const auto balls = detector.detect(frame);
+        save(frame, balls, "one-ball");
+        check(balls.size() == 1, "one ball, with its seam, is one ball (found " + std::to_string(balls.size()) + ")");
+        if (balls.size() == 1) {
+            check(cv::norm(balls[0].center - cv::Point2f(400, 450)) < 3, "its center is right");
+            check(std::abs(balls[0].radius - 30) < 4.5f, "its radius is right (" + std::to_string(balls[0].radius) + ")");
+        }
+    }
+    {
+        cv::Mat frame = room();
+        drawBall(frame, cv::Point2f(900, 500), 5);
+        const auto balls = detector.detect(frame);
+        save(frame, balls, "far-ball");
+        check(balls.size() == 1, "a ball about 2 m away (radius 5) is found");
+    }
+    {
+        cv::Mat frame = room();
+        drawBall(frame, cv::Point2f(300, 450), 12);
+        drawBall(frame, cv::Point2f(700, 480), 40);
+        const auto balls = detector.detect(frame);
+        save(frame, balls, "two-balls");
+        check(balls.size() == 2, "two balls are two balls");
+        check(balls.size() == 2 && balls[0].radius > balls[1].radius, "the biggest (nearest) comes first");
+    }
+    {
+        cv::Mat dim = room();
+        cv::circle(dim, cv::Point2f(500, 450), 25, felt(110), cv::FILLED, cv::LINE_AA);
+        check(detector.detect(dim).size() == 1, "a ball in the shade is found");
+    }
+
+    {
+        // every size from far to close, with a fine seam (3% of the diameter, like the real
+        // thing) and a heavy one (2.7 times that, a stress test, only up to radius 50, a
+        // ball at 0.4 m: closer than the stopping distance it is not followed anyway): a
+        // ball must not vanish on the way
+        std::string missed;
+        for (const float seamShare : {1.0f / 16, 1.0f / 8}) {
+            for (const float radius : {4.0f, 5.0f, 8.0f, 12.0f, 20.0f, 30.0f, 36.0f, 38.0f, 42.0f, 50.0f, 60.0f, 80.0f}) {
+                if (seamShare > 0.1f && radius > 50) continue;
+                cv::Mat frame = room();
+                drawBall(frame, cv::Point2f(640, 430), radius, seamShare);
+                const auto balls = detector.detect(frame);
+                const bool ok = balls.size() == 1 && cv::norm(balls[0].center - cv::Point2f(640, 430)) < 3 && std::abs(balls[0].radius - radius) < 0.2f * radius + 1;
+                if (!ok) {
+                    missed += " r=" + std::to_string(static_cast<int>(radius)) + (seamShare > 0.1f ? "(heavy seam)" : "") + ":" + std::to_string(balls.size());
+                    save(frame, balls, "missed-r" + std::to_string(static_cast<int>(radius)));
+                }
+            }
+        }
+        check(missed.empty(), "a ball of every size from radius 4 to 80 is found once, right where it is" + (missed.empty() ? "" : " - not:" + missed));
+    }
+
+    std::cout << "2. other things are not balls" << std::endl;
+    {
+        check(detector.detect(room()).empty(), "an empty room has none");
+        cv::Mat frame = room();
+        cv::circle(frame, cv::Point(300, 450), 30, cv::Scalar(30, 30, 200), cv::FILLED, cv::LINE_AA);   // red
+        cv::circle(frame, cv::Point(500, 450), 30, cv::Scalar(200, 60, 30), cv::FILLED, cv::LINE_AA);   // blue
+        cv::circle(frame, cv::Point(700, 450), 30, cv::Scalar(240, 240, 240), cv::FILLED, cv::LINE_AA); // white
+        cv::circle(frame, cv::Point(900, 450), 2, felt(), cv::FILLED);                                   // a speck
+        cv::rectangle(frame, cv::Rect(1000, 420, 80, 60), felt(), cv::FILLED);                           // a yellow box
+        cv::rectangle(frame, cv::Rect(100, 300, 200, 12), felt(), cv::FILLED);                           // a yellow stripe
+        const auto balls = detector.detect(frame);
+        save(frame, balls, "not-balls");
+        check(balls.empty(), "red, blue and white circles, a speck, a yellow box and a stripe: none (found " + std::to_string(balls.size()) + ")");
+        check(detector.detect(cv::Mat()).empty(), "an empty image has none");
+        check(detector.detect(cv::Mat(H, W, CV_8UC1, cv::Scalar(200))).empty(), "a gray image has none");
+    }
+
+    std::cout << "3. the distance from the size" << std::endl;
+    {
+        for (float meters : {0.6f, 1.0f, 2.0f}) {
+            const float estimated = BallPlanner::distanceOf(radiusAt(meters), W);
+            check(std::abs(estimated - meters) < 0.02f, std::to_string(meters).substr(0, 3) + " m is estimated as " + std::to_string(estimated).substr(0, 4));
+        }
+        check(BallPlanner::distanceOf(10, W) > BallPlanner::distanceOf(20, W), "a smaller ball is farther away");
+    }
+
+    std::cout << "4. the planner" << std::endl;
+    const auto t0 = Clock::now();
+    const auto frameTime = [&](int n) { return t0 + std::chrono::milliseconds(100 * n); };
+    {
+        BallPlanner planner;
+        const auto ball = at(W / 2.0f, radiusAt(2.0f));
+        bool movedEarly = false;
+        for (int i = 0; i < BallPlanner::CONFIRM_FRAMES - 1; i++) {
+            const auto& s = planner.step(ball, W, frameTime(i));
+            if (s.x != 0 || s.z != 0 || s.phase != BallPlanner::Phase::Waiting) movedEarly = true;
+        }
+        check(!movedEarly, "stands still until the ball was seen " + std::to_string(BallPlanner::CONFIRM_FRAMES) + " frames in a row");
+        const auto& s = planner.step(ball, W, frameTime(BallPlanner::CONFIRM_FRAMES));
+        check(s.phase == BallPlanner::Phase::Following && s.x > 0, "then follows it");
+        check(std::abs(s.distance - 2.0f) < 0.05f, "and knows it is 2 m away");
+        check(s.z == 0, "straight ahead: no turning");
+        check(s.x <= BallPlanner::MAX_FORWARD_SPEED, "within the speed limit");
+    }
+    {
+        // a stray blob that jumps around is never confirmed
+        BallPlanner planner;
+        bool moved = false;
+        for (int i = 0; i < 12; i++) {
+            const auto& s = planner.step(at(i % 2 ? 200.0f : 1000.0f, 20), W, frameTime(i));
+            if (s.x != 0 || s.z != 0) moved = true;
+        }
+        check(!moved, "a blob that jumps between two places is not followed");
+        moved = false;
+        for (int i = 0; i < 12; i++) {
+            // seen one frame in two
+            const auto& s = planner.step(i % 2 ? at(640, 20) : std::vector<Ball>(), W, frameTime(20 + i));
+            if (s.x != 0 || s.z != 0) moved = true;
+        }
+        check(!moved, "nor one that is seen every other frame");
+    }
+    {
+        const auto follow = [&](float cx, float radius) {
+            BallPlanner planner;
+            BallPlanner::Step last;
+            for (int i = 0; i <= BallPlanner::CONFIRM_FRAMES; i++) last = planner.step(at(cx, radius), W, frameTime(i));
+            return last;
+        };
+        const auto left = follow(W * 0.35f, radiusAt(2.0f));
+        check(left.z > 0 && left.bearing > 0, "a ball on the left: turns left (positive yaw)");
+        const auto right = follow(W * 0.65f, radiusAt(2.0f));
+        check(right.z < 0 && right.bearing < 0, "a ball on the right: turns right");
+        check(std::abs(left.z + right.z) < 1e-4f && std::abs(left.x - right.x) < 1e-4f, "left and right are mirror images");
+        const auto aside = follow(W * 0.05f, radiusAt(2.0f));
+        check(aside.x == 0 && aside.z > 0, "a ball far to the side: turns on the spot first");
+        check(aside.z <= BallPlanner::MAX_YAW_SPEED, "within the turning limit");
+        const auto slight = follow(W * 0.42f, radiusAt(2.0f));
+        check(slight.x > 0 && slight.x < follow(W * 0.5f, radiusAt(2.0f)).x, "slightly off to the side: walks, but slower");
+        const auto farBall = follow(W / 2.0f, radiusAt(2.4f));
+        check(farBall.x > 0 && farBall.x <= BallPlanner::MAX_FORWARD_SPEED, "a far ball: walks, within the speed limit");
+        const auto near = follow(W / 2.0f, radiusAt(BallPlanner::STOP_DISTANCE));
+        check(near.x == 0, "at the stopping distance: stands still");
+        const auto tooNear = follow(W / 2.0f, radiusAt(0.3f));
+        check(tooNear.x == 0, "closer than that: never walks backward or on");
+        check(near.phase == BallPlanner::Phase::Following, "and keeps watching the ball");
+    }
+    {
+        // a ball that leaves the picture: look for it on the side it left, then stand still
+        for (const float side : {0.1f, 0.9f}) {
+            BallPlanner planner;
+            int n = 0;
+            for (; n <= BallPlanner::CONFIRM_FRAMES; n++) planner.step(at(W * side, radiusAt(1.5f)), W, frameTime(n));
+            const auto& lost = planner.step({}, W, frameTime(n++));
+            check(lost.phase == BallPlanner::Phase::Lost && lost.x == 0, std::string("the ball left on the ") + (side < 0.5f ? "left" : "right") + ": lost, not walking on");
+            check((side < 0.5f) == (lost.z > 0) && lost.z != 0, "turns toward that side");
+            check(std::abs(lost.z) < BallPlanner::MAX_YAW_SPEED, "slowly");
+            float turned = 0;
+            BallPlanner::Step s;
+            for (int i = 0; i < 40; i++) {
+                s = planner.step({}, W, frameTime(n++));
+                turned += std::abs(s.z) * 0.1f;
+            }
+            check(s.phase == BallPlanner::Phase::Waiting && s.x == 0 && s.z == 0, "after " + std::to_string(BallPlanner::LOST_TURN_SECONDS).substr(0, 3) + " s it stands still and waits");
+            check(turned < 0.3f * BallPlanner::LOST_TURN_SECONDS + 0.1f, "having turned only a little");
+        }
+    }
+    {
+        // a ball that vanishes in the middle of the picture was reached, covered or picked
+        // up, it did not leave sideways: no turning to look for it
+        for (const float cx : {W * 0.5f, W * 0.56f, W * 0.44f}) {
+            BallPlanner planner;
+            int n = 0;
+            for (; n <= BallPlanner::CONFIRM_FRAMES; n++) planner.step(at(cx, radiusAt(0.6f)), W, frameTime(n));
+            const auto& lost = planner.step({}, W, frameTime(n++));
+            check(lost.phase == BallPlanner::Phase::Lost && lost.x == 0 && lost.z == 0, "a ball that vanishes at x=" + std::to_string(static_cast<int>(cx)) + " of " + std::to_string(W) + ": stands still");
+        }
+    }
+    {
+        // flicker: the ball is back before the search ends, no new confirmation needed
+        BallPlanner planner;
+        int n = 0;
+        for (; n <= BallPlanner::CONFIRM_FRAMES; n++) planner.step(at(W * 0.6f, radiusAt(1.5f)), W, frameTime(n));
+        planner.step({}, W, frameTime(n++));
+        const auto& again = planner.step(at(W * 0.61f, radiusAt(1.5f)), W, frameTime(n++));
+        check(again.phase == BallPlanner::Phase::Following && again.x > 0, "a ball that was missed for one frame is followed again at once");
+    }
+    {
+        // a stray blob doesn't take the robot away from the ball
+        BallPlanner planner;
+        int n = 0;
+        BallPlanner::Step s;
+        std::vector<Ball> both = at(W / 2.0f, radiusAt(1.5f));
+        both.push_back(at(W * 0.9f, radiusAt(1.0f))[0]);
+        for (; n < 6; n++) s = planner.step(at(W / 2.0f, radiusAt(1.5f)), W, frameTime(n));
+        for (; n < 12; n++) s = planner.step(both, W, frameTime(n));
+        check(s.phase == BallPlanner::Phase::Following && std::abs(s.bearing) < 0.05f, "a bigger blob elsewhere does not pull the robot from the ball it follows");
+        // only the other one left: the ball is lost, the blob must be confirmed again
+        const auto& lost = planner.step(at(W * 0.9f, radiusAt(1.0f)), W, frameTime(n++));
+        check(lost.phase == BallPlanner::Phase::Lost && lost.x == 0, "when the ball is gone the robot does not rush to the other blob");
+    }
+    {
+        // time not driven doesn't count
+        BallPlanner planner;
+        int n = 0;
+        for (; n <= BallPlanner::CONFIRM_FRAMES; n++) planner.step(at(W * 0.3f, radiusAt(1.5f)), W, frameTime(n));
+        planner.step({}, W, frameTime(n++));
+        planner.pause();
+        const auto& s = planner.step({}, W, frameTime(n + 600));
+        check(s.phase == BallPlanner::Phase::Lost, "after the remote controller was used the search goes on where it was");
+        const auto& stalled = planner.step({}, W, frameTime(n + 1200));
+        check(stalled.phase == BallPlanner::Phase::Lost, "a camera that stalled for a minute counts as half a second at most");
+    }
+    {
+        BallPlanner planner;
+        int n = 0;
+        for (; n <= BallPlanner::CONFIRM_FRAMES; n++) planner.step(at(W / 2.0f, radiusAt(2.0f)), W, frameTime(n));
+        planner.reset();
+        const auto& s = planner.step(at(W / 2.0f, radiusAt(2.0f)), W, frameTime(n++));
+        check(s.phase == BallPlanner::Phase::Waiting && s.x == 0 && s.z == 0, "after a reset the ball has to be confirmed again");
+        BallPlanner broken;
+        const auto& none = broken.step(at(100, 20), 0, frameTime(0));
+        check(none.x == 0 && none.z == 0, "a frame without width does nothing");
+    }
+
+    std::cout << "5. the robot follows a ball it sees through the detector" << std::endl;
+    // a simulated robot: the ball is drawn into the camera frame from where the robot is,
+    // found by the real detector, and the planner's speeds move the robot
+    const auto run = [&](World world, int seconds, float ballSpeedX, float ballSpeedY, bool saveFrames) {
+        struct Result { float distance, bearing, minX, maxX, maxZ, travelled; bool stoppedAtEnd; bool everSaw; } r {};
+        r.minX = 1e9f;
+        r.maxX = -1e9f;
+        BallPlanner planner;
+        BallPlanner::Step step;
+        float lastMotion = 0;
+        for (int i = 0; i < seconds * 10; i++) {
+            cv::Mat frame = room();
+            const bool seen = world.draw(frame);
+            const auto balls = detector.detect(frame);
+            r.everSaw = r.everSaw || !balls.empty();
+            step = planner.step(balls, W, frameTime(i));
+            if (saveFrames && i % 50 == 0) save(frame, balls, "sim-" + std::to_string(i));
+            (void) seen;
+            r.minX = std::min(r.minX, step.x);
+            r.maxX = std::max(r.maxX, step.x);
+            r.maxZ = std::max(r.maxZ, std::abs(step.z));
+            // the robot moves like it was told, the ball may roll
+            const float dt = 0.1f;
+            world.yaw += step.z * dt;
+            world.x += std::cos(world.yaw) * step.x * dt;
+            world.y += std::sin(world.yaw) * step.x * dt;
+            r.travelled += step.x * dt;
+            world.ballX += ballSpeedX * dt;
+            world.ballY += ballSpeedY * dt;
+            lastMotion = (step.x != 0 || step.z != 0) ? i * 0.1f : lastMotion;
+        }
+        r.distance = world.distance();
+        r.bearing = world.bearing();
+        r.stoppedAtEnd = lastMotion < seconds - 2.0f;
+        return r;
+    };
+    {
+        World w;
+        w.ballX = 2.2f;
+        w.ballY = 0.0f;
+        const auto r = run(w, 40, 0, 0, true);
+        check(r.everSaw, "the ball in front of the robot is seen");
+        check(r.distance > 0.4f && r.distance < 0.65f, "it ends up in front of the ball, not on it (" + std::to_string(r.distance).substr(0, 4) + " m)");
+        check(std::abs(r.bearing) < 0.1f, "facing it (" + std::to_string(r.bearing) + " rad)");
+        check(r.minX >= 0 && r.maxX <= BallPlanner::MAX_FORWARD_SPEED + 1e-4f, "never backward, never over the speed limit");
+        check(r.stoppedAtEnd, "and stands still there");
+    }
+    {
+        World w;
+        w.ballX = 1.8f;
+        w.ballY = 1.0f;
+        const auto r = run(w, 40, 0, 0, false);
+        check(r.distance > 0.4f && r.distance < 0.65f && std::abs(r.bearing) < 0.1f, "a ball to the left: turns and walks up to it (" + std::to_string(r.distance).substr(0, 4) + " m)");
+        check(r.maxZ <= BallPlanner::MAX_YAW_SPEED + 1e-4f, "within the turning limit");
+    }
+    {
+        World w;
+        w.ballX = 1.8f;
+        w.ballY = -1.0f;
+        const auto r = run(w, 40, 0, 0, false);
+        check(r.distance > 0.4f && r.distance < 0.65f && std::abs(r.bearing) < 0.1f, "a ball to the right: the same (" + std::to_string(r.distance).substr(0, 4) + " m)");
+    }
+    {
+        World w;
+        w.ballX = 2.0f;
+        w.ballY = 0.0f;
+        const auto r = run(w, 60, 0.05f, 0.05f, false);
+        check(r.distance > 0.4f && r.distance < 0.75f && std::abs(r.bearing) < 0.15f, "a ball that rolls slowly away is kept (" + std::to_string(r.distance).substr(0, 4) + " m)");
+    }
+    {
+        World w;
+        w.ballX = -2.0f;
+        w.ballY = 0.0f;
+        const auto r = run(w, 20, 0, 0, false);
+        check(!r.everSaw && r.travelled == 0 && r.maxZ == 0, "a ball behind the robot is not seen, the robot stays where it is");
+    }
+    {
+        World w;
+        w.ballX = 2.0f;
+        w.ballY = 1.5f;
+        // the ball is only visible at first, then it is taken away: the robot must not keep walking
+        BallPlanner planner;
+        float travelled = 0;
+        int n = 0;
+        for (; n < 30; n++) {
+            cv::Mat frame = room();
+            w.draw(frame);
+            const auto& s = planner.step(detector.detect(frame), W, frameTime(n));
+            w.yaw += s.z * 0.1f;
+            w.x += std::cos(w.yaw) * s.x * 0.1f;
+            w.y += std::sin(w.yaw) * s.x * 0.1f;
+        }
+        const float before = w.x;
+        for (; n < 80; n++) {
+            const auto& s = planner.step(detector.detect(room()), W, frameTime(n));
+            travelled += s.x * 0.1f;
+            w.yaw += s.z * 0.1f;
+        }
+        check(travelled == 0 && w.x == before, "a ball that is picked up: the robot does not walk on, it stops");
+        check(planner.phase() == BallPlanner::Phase::Waiting, "and waits for the next ball");
+    }
+
+    if (failures) {
+        std::cout << "\n" << failures << " check(s) FAILED" << std::endl;
+        return 1;
+    }
+    std::cout << "\nall checks passed" << std::endl;
+    return 0;
+}

@@ -3,16 +3,18 @@ for the dawg
 
 The Go2 follows one person. It recognizes them by their face (from photos you give it)
 and, once it has seen them, by their clothes, so it keeps following them from behind
-and tells them apart from other people. Movement always goes through the robot's
-obstacle avoidance, and the remote controller always has priority.
+and tells them apart from other people. Without photos it follows a tennis ball
+instead. Movement always goes through the robot's obstacle avoidance, and the remote
+controller always has priority.
 
 ## Running
 
 Build on the Go2's Jetson (inside the devcontainer), then from the `code` folder:
 
 ```
-./build/app                       # follows the person in ./res/target, or the first person seen
+./build/app                       # follows the person in ./res/target, or a tennis ball if there are no photos
 ./build/app /path/to/photos       # photos of the person to follow
+./build/app --balls               # follow a tennis ball even if there are photos
 ./build/app --no-target           # ignore ./res/target, follow the first person seen
 ./build/app --debug ./debug       # also write an annotated camera frame per second
 ```
@@ -46,11 +48,25 @@ another person, and the app warns about it when loading.
   camera (views learned while the face matched are kept for the whole run). From then
   on the clothes recognize them from behind. Whenever their face is visible it is
   checked again.
-- **Without photos**: the first person that stays in view for a moment is followed, and
+- **Without photos** (no folder, or a folder with no jpg/png in it): the robot follows a
+  tennis ball, see below. The face and pose models are not loaded.
+- **`--no-target`**: the first person that stays in view for a moment is followed, and
   their face (when they look at the robot) and clothes are learned from the camera.
   From then on they are the one being recognized, just like with photos. They stay the
   target for the whole run: if they are lost before anything was learned about them,
   the robot does not pick a new "first person", only the operator reset does.
+- **Tennis ball** (no photos, or `--balls`): the robot turns toward a yellow-green round
+  blob and walks up to it, slowly (at most 0.4 m/s), and stops 0.5 m in front of it, it
+  never pushes the ball and never walks backward. A ball has to be seen in 3 frames in
+  a row before the robot moves, and once one is followed a bigger blob elsewhere does
+  not take over. If the ball leaves through the side of the picture, the robot turns
+  toward that side for 1.5 s; if it vanishes in the middle (reached, covered, picked up)
+  or the time is up, the robot stands still and waits for the next ball. The ball is
+  found by its color and shape (not a model), so it works from about 2.5 m, and any
+  round thing of the same yellow-green (a lime, a highlighter cap) is a ball too;
+  the color range is at the top of `code/src/ml/BallDetector.cpp` if the lighting needs
+  it. Everything else (remote controller, stairs, watchdogs, avoidance) is the same as
+  when following a person.
 - **Someone steps in front / people cross**: the clothes of the person being followed
   are compared every frame. If they stop looking like the target's for half a second,
   the target is dropped and searched for. A face that clearly isn't the target's drops
@@ -68,7 +84,7 @@ another person, and the app warns about it when loading.
 - **Remote**: any stick or button pauses the program until the remote has been idle for
   1.5 s. L1 + R1 + Y toggles exploring (roaming on its own); each press is also an
   operator reset: afterwards the next person who stays in view becomes the target
-  (with photos: the person in the photos again).
+  (with photos: the person in the photos again; in ball mode: the next ball).
 
 ### Debug frames
 
@@ -106,8 +122,8 @@ code/src/tracking/    TargetTracker (who to follow: tracks everyone, accumulates
                       evidence, picks and keeps the target), CameraGeometry
 code/src/follow/      FollowPlanner (following and searching: Following, Pursue, LookAround, Sweep, GaveUp; no robot needed)
 code/src/tricks/      FollowPerson (robot glue: camera, remote, watchdogs, stairs), Explore (roaming), TurnToPerson, SitStandApproach
-code/tools/           facecheck (check photos), trackertest, appearancetest, maptest, exploretest, followtest (offline self-tests)
-code/res/             models: movenet-multipose.tflite, face_detection_yunet_2022mar.onnx, face_recognition_sface_2021dec.onnx
+code/tools/           facecheck (check photos), facetest, balltest, trackertest, appearancetest, maptest, exploretest, followtest (offline self-tests)
+code/res/             models: movenet-multipose.tflite, face_detection_yunet_2022mar.onnx, face_detection_yunet_2023mar.onnx (fallback for OpenCV 5), face_recognition_sface_2021dec.onnx
 ```
 
 ## Building

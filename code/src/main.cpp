@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
@@ -22,22 +23,35 @@ namespace logging = robo::sdk::logging;
 static constexpr long DEFAULT_LOG_MAX_MB = 256;
 
 static void usage(const char* program) {
-    std::cout << "usage: " << program << " [photos-folder] [--target DIR] [--debug DIR] [--log-db FILE] [--log-max-mb N]\n"
+    std::cout << "usage: " << program << " [photos-folder] [--target DIR] [--debug DIR] [--balls] [--no-target] [--log-db FILE] [--log-max-mb N]\n"
               << "\n"
               << "  photos-folder, --target DIR  photos (jpg/png) of the person to follow. Only the\n"
               << "                               person whose face matches them is followed. Defaults\n"
-              << "                               to ./res/target when that folder exists. Without any\n"
-              << "                               photos the first person seen is followed and their\n"
-              << "                               face and clothes are learned from the camera\n"
+              << "                               to ./res/target when that folder has photos. Without\n"
+              << "                               any photos the robot follows tennis balls instead\n"
               << "  --debug DIR                  write an annotated camera frame per second to DIR\n"
-              << "                               (tracks, faces, clothing regions, similarities)\n"
-              << "  --no-target                  ignore ./res/target, follow the first person seen\n"
+              << "                               (tracks, faces, clothing regions, similarities, or\n"
+              << "                               the ball and its distance)\n"
+              << "  --balls                      follow tennis balls even if there are photos\n"
+              << "  --no-target                  ignore ./res/target and follow the first person seen,\n"
+              << "                               learning their face and clothes from the camera\n"
               << "  --log-db FILE                where the log is saved until it is uploaded\n"
               << "                               (default logs/robo.db). The dog's id in it is\n"
               << "                               ROBO_DEVICE_ID, or the hostname if that is unset\n"
               << "  --log-max-mb N               the log file is kept below about N MB, uploaded\n"
               << "                               records are deleted first (default " << DEFAULT_LOG_MAX_MB << ")\n"
               << std::endl;
+}
+
+// whether the folder holds a photo; without one there is nobody to look for by face
+static bool hasPhotos(const std::string& folder) {
+    std::error_code error;
+    for (const auto& entry : std::filesystem::directory_iterator(folder, error)) {
+        auto ext = entry.path().extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+        if (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp") return true;
+    }
+    return false;
 }
 
 // the log is saved on every way out of main: declared before the robot objects, it is
@@ -58,6 +72,7 @@ int main(int argc, char** argv)
     std::string logDb = "logs/robo.db";
     long logMaxMb = DEFAULT_LOG_MAX_MB;
     bool noTarget = false;
+    bool balls = false;
     for (int i = 1; i < argc; i++) {
         const std::string arg = argv[i];
         if (arg == "-h" || arg == "--help") {
@@ -78,6 +93,8 @@ int main(int argc, char** argv)
             }
         } else if (arg == "--no-target") {
             noTarget = true;
+        } else if (arg == "--balls") {
+            balls = true;
         } else if (!arg.empty() && arg[0] != '-' && targetImages.empty()) {
             targetImages = arg;
         } else {
@@ -87,13 +104,19 @@ int main(int argc, char** argv)
         }
     }
     // photos of the person to follow: the folder given as argument, else ./res/target if
-    // it exists. Without any, the first person that shows up is followed
+    // it exists
     if (targetImages.empty() && !noTarget && std::filesystem::is_directory("./res/target"))
         targetImages = "./res/target";
     if (!targetImages.empty() && !std::filesystem::is_directory(targetImages)) {
         std::cerr << "photos folder " << targetImages << " does not exist" << std::endl;
         return 1;
     }
+    // a folder without photos is the same as no folder
+    const bool emptyFolder = !targetImages.empty() && !hasPhotos(targetImages);
+    if (emptyFolder) targetImages.clear();
+    // without photos of a person there is nobody to recognize, so the robot follows tennis
+    // balls, unless it was asked to follow the first person seen (--no-target)
+    const bool ballMode = balls || (targetImages.empty() && !noTarget);
 
     // everything the app logs goes to the console as before and into a local SQLite file
     // that survives crashes and restarts, ready to be uploaded later. If the file can't be
@@ -108,6 +131,11 @@ int main(int argc, char** argv)
     }
 
     logging::info("Main", "Start");
+    if (ballMode) {
+        logging::info("Main", balls ? "tennis ball mode (--balls)"
+                      : emptyFolder ? "tennis ball mode: no photos in the photos folder"
+                                    : "tennis ball mode: no photos given");
+    }
 
     // without this Ctrl+C would leave the avoidance service ignoring the remote controller
     std::signal(SIGINT, [](int) { Control::stopRequested = true; });
@@ -128,7 +156,7 @@ int main(int argc, char** argv)
     }
     control.printStatus();
 
-    examples::FollowPerson trick(control, targetImages, debugDir);
+    examples::FollowPerson trick(control, targetImages, debugDir, ballMode);
     trick.run();
 
     //examples::SitStandApproach trick(control);

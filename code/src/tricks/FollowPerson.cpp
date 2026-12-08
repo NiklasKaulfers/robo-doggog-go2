@@ -44,9 +44,9 @@ static constexpr float STATE_TIMEOUT = 0.5f;
 // fixed period of the run loop; the sample counts above (e.g. 3 samples = 0.3 s) assume it
 static constexpr auto LOOP_PERIOD = std::chrono::milliseconds(100);
 
-FollowPerson::FollowPerson(core::Control& control, std::string targetImages, std::string debugDir)
+FollowPerson::FollowPerson(core::Control& control, std::string targetImages, std::string debugDir, bool ballMode)
     : roboControl(control), targetImages(std::move(targetImages)), planner(obstacleMap, std::random_device {}()),
-      debugDir(std::move(debugDir)) {
+      debugDir(std::move(debugDir)), ballMode(ballMode) {
     videoClient.Init();
     mapSubscriber.init();
 }
@@ -82,19 +82,34 @@ void FollowPerson::collectDetections(const movenet::Multipose& detector, std::ve
     }
 }
 
-void FollowPerson::runWithMultipose() {
-    movenet::Multipose detector;
-    if (!detector.init()) return;
+void FollowPerson::pausePlanning() {
+    if (ballMode) ballPlanner.pause();
+    else planner.pause();
+}
 
-    if (!planner.init()) return;
-    if (!targetImages.empty()) {
-        if (!planner.loadReferencePhotos(targetImages)) {
-            logging::error("FollowPerson", logging::text("no usable face found in the photos in ", targetImages));
-            return;
-        }
-        logging::info("FollowPerson", "waiting to see the face of the person from the photos");
+void FollowPerson::resetPlanning() {
+    if (ballMode) ballPlanner.reset();
+    else planner.reset();
+}
+
+void FollowPerson::runWithMultipose() {
+    // only loaded when following people: tennis balls need neither the pose nor the face models
+    movenet::Multipose detector;
+    if (ballMode) {
+        logging::info("FollowPerson", "following tennis balls");
     } else {
-        logging::info("FollowPerson", "no photos given, following the first person seen");
+        if (!detector.init()) return;
+
+        if (!planner.init()) return;
+        if (!targetImages.empty()) {
+            if (!planner.loadReferencePhotos(targetImages)) {
+                logging::error("FollowPerson", logging::text("no usable face found in the photos in ", targetImages));
+                return;
+            }
+            logging::info("FollowPerson", "waiting to see the face of the person from the photos");
+        } else {
+            logging::info("FollowPerson", "no photos given, following the first person seen");
+        }
     }
 
     if (!debugDir.empty()) {
@@ -118,6 +133,8 @@ void FollowPerson::runWithMultipose() {
     // sensor failures are logged once when they start and once when they end
     bool stateStale = false;
     bool cameraFailed = false;
+    // ball mode logs when the phase changes, for the audit trail
+    auto lastBallPhase = follow::BallPlanner::Phase::Waiting;
 
     while (!core::Control::stopRequested) {
         // fixed period: sleep only the rest of it. A tick that overran resyncs instead of
@@ -141,8 +158,9 @@ void FollowPerson::runWithMultipose() {
             } else {
                 logging::info("FollowPerson", "stopped exploring, following again");
             }
-            // operator reset: afterwards the next person (or the one in the photos) is followed
-            planner.reset();
+            // operator reset: afterwards the next person (or the one in the photos, or the
+            // next ball) is followed
+            resetPlanning();
         }
 
         // the remote controller always wins: don't send anything while it is used. Time
@@ -150,7 +168,7 @@ void FollowPerson::runWithMultipose() {
         if (roboControl.controllerActive()) {
             roboControl.releaseControl();
             moving = false;
-            planner.pause();
+            pausePlanning();
             continue;
         }
 
@@ -163,7 +181,7 @@ void FollowPerson::runWithMultipose() {
         }
         if (stateStale) {
             stop();
-            planner.pause();
+            pausePlanning();
             continue;
         }
 
@@ -172,21 +190,26 @@ void FollowPerson::runWithMultipose() {
             float x, z;
             explorer.step(x, z);
             drive(x, z);
-            planner.pause();
+            pausePlanning();
             continue;
         }
 
         // camera or detector failure: stop instead of walking on with the last command
         const int32_t imageStatus = videoClient.GetImageSample(imgData);
         const bool imageOk = imageStatus == 0 && !imgData.empty();
-        if (!imageOk || !detector.run(imgData)) {
+        // the camera sends a jpg. The pose detector decodes it itself, for balls it is done here
+        cv::Mat ballFrame;
+        if (imageOk && ballMode) ballFrame = cv::imdecode(imgData, cv::IMREAD_COLOR);
+        const bool perceived = imageOk && (ballMode ? !ballFrame.empty() : detector.run(imgData));
+        if (!perceived) {
             if (!cameraFailed) {
                 if (!imageOk) logging::error("FollowPerson", logging::text("no camera image (status ", imageStatus, "), stopping"));
+                else if (ballMode) logging::error("FollowPerson", "could not decode the camera image, stopping");
                 else logging::error("FollowPerson", "error in detector.run(), stopping");
             }
             cameraFailed = true;
             stop();
-            planner.pause();
+            pausePlanning();
             continue;
         }
         if (cameraFailed) {
@@ -195,6 +218,17 @@ void FollowPerson::runWithMultipose() {
         }
 
         const auto now = std::chrono::steady_clock::now();
+        if (ballMode) {
+            const auto& step = ballPlanner.step(ballDetector.detect(ballFrame), ballFrame.cols, now);
+            if (step.phase != lastBallPhase) {
+                lastBallPhase = step.phase;
+                logging::info("FollowPerson", follow::BallPlanner::phaseName(step.phase));
+            }
+            if (!debugDir.empty()) saveDebugFrame(ballFrame, now);
+            // the same drive() as for people: stair limits and obstacle avoidance apply
+            drive(step.x, step.z);
+            continue;
+        }
         const RobotPose pose {roboControl.positionX(), roboControl.positionY(), roboControl.yaw()};
         const cv::Mat& frame = detector.frame();
 
@@ -213,7 +247,8 @@ void FollowPerson::saveDebugFrame(const cv::Mat& frame, std::chrono::steady_cloc
     lastDebugFrame = now;
 
     cv::Mat annotated = frame.clone();
-    planner.drawDebug(annotated);
+    if (ballMode) ballPlanner.drawDebug(annotated);
+    else planner.drawDebug(annotated);
     std::ostringstream name;
     name << "frame_" << std::setw(5) << std::setfill('0') << debugFrameCount++ << ".jpg";
     const auto path = std::filesystem::path(debugDir) / name.str();

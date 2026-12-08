@@ -9,7 +9,9 @@
 #include "vector"
 #include <chrono>
 #include <string>
+#include "../follow/BallPlanner.h"
 #include "../follow/FollowPlanner.h"
+#include "../ml/BallDetector.h"
 #include "../ml/movenet/Multipose.h"
 #include "../ml/PersonDetection.h"
 
@@ -18,6 +20,11 @@ namespace robo::sdk::examples {
 // is, chasing them, searching when they are lost); this class connects it to the robot:
 // camera and pose detector, remote controller priority, the explore combo, watchdogs,
 // careful movement on stairs and debug frames.
+//
+// In ball mode (when there are no photos of a person) it follows a tennis ball instead,
+// decided by the follow::BallPlanner. Everything else is the same: the ball mode runs
+// in the same loop, so the remote controller, the watchdogs, the stair limits and the
+// obstacle avoidance apply to it exactly as to following a person.
 class FollowPerson {
 
     core::Control& roboControl;
@@ -45,16 +52,25 @@ class FollowPerson {
     std::chrono::steady_clock::time_point lastDebugFrame;
     int debugFrameCount = 0;
 
+    // follow tennis balls instead of a person; the pose and face models are not used then
+    bool ballMode;
+    ml::BallDetector ballDetector;
+    follow::BallPlanner ballPlanner;
+
 public:
 
-    // with targetImages only the person shown in the photos in that folder is followed
-    explicit FollowPerson(core::Control& control, std::string targetImages = "", std::string debugDir = "");
+    // with targetImages only the person shown in the photos in that folder is followed;
+    // with ballMode a tennis ball is followed and targetImages is not used
+    explicit FollowPerson(core::Control& control, std::string targetImages = "", std::string debugDir = "", bool ballMode = false);
 
     void run();
 
 private:
 
     void runWithMultipose();
+    // the planner of the current mode was not driving since its last step / starts over
+    void pausePlanning();
+    void resetPlanning();
     void stop();
     // sends a movement, limited to what is safe on stairs
     void drive(float x, float z);
