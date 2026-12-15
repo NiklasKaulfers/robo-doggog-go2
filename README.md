@@ -58,11 +58,15 @@ another person, and the app warns about it when loading.
   the robot does not pick a new "first person", only the operator reset does.
 - **Tennis ball** (no photos, or `--balls`): the robot turns toward a yellow-green round
   blob and walks up to it, slowly (at most 0.4 m/s), and stops 0.5 m in front of it, it
-  never pushes the ball and never walks backward. A ball has to be seen in 3 frames in
-  a row before the robot moves, and once one is followed a bigger blob elsewhere does
-  not take over. If the ball leaves through the side of the picture, the robot turns
-  toward that side for 1.5 s; if it vanishes in the middle (reached, covered, picked up)
-  or the time is up, the robot stands still and waits for the next ball. The ball is
+  never pushes the ball and never walks backward. A ball has to be seen in 3 frames (a
+  detector that misses it now and then, up to 0.5 s apart, is fine) before the robot
+  moves, and once one is followed a bigger blob elsewhere does not take over. The
+  detector missing the ball does not stop the robot: for 1 s it goes on toward where the
+  ball must be by now (where it was seen, shifted by the robot's own turning and walking),
+  slower and slower, and takes the ball up again without a pause when it is seen. Only
+  then, if the ball left through the side of the picture, the robot turns toward that
+  side for 1.5 s; if it vanished in the middle (reached, covered, picked up) or the time
+  is up, the robot stands still and waits for the next ball. The ball is
   found with the model `code/res/ball_detector.onnx` (a one-class YOLOv8n from Hugging Face,
   AGPL-3.0; on 28 photos taken for this project it found 23 of 25 balls with 1 false alarm), or,
   when there is no model that runs, by its color and shape, which works from about 2.5 m and
