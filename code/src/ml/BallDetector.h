@@ -22,7 +22,7 @@ struct Ball {
 
 // Finds tennis balls in a camera frame. Two ways, the same result:
 //  - a trained model, when res/ball_detector.onnx exists and runs (see loadModel and
-//    docs/ball-model.md for how to train one)
+//    docs/ball-model.md for which model it is and what a model has to be)
 //  - otherwise their color and shape: yellow-green blobs that are round and full. No
 //    training needed, but anything else of that yellow-green and round (a lime, a
 //    highlighter cap) is a ball too, and the color range and shape limits at the top of

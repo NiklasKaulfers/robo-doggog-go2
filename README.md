@@ -63,14 +63,13 @@ another person, and the app warns about it when loading.
   not take over. If the ball leaves through the side of the picture, the robot turns
   toward that side for 1.5 s; if it vanishes in the middle (reached, covered, picked up)
   or the time is up, the robot stands still and waits for the next ball. The ball is
-  found by its color and shape, so it works from about 2.5 m, and any round thing of
-  the same yellow-green (a lime, a highlighter cap) is a ball too. On real photos of
-  balls it finds about half: not olive balls on grass, not faded white ones. A model trained
-  on photos of your ball does better: put the photos (HEIC from a phone is fine) in
-  `code/res/balls/`, label them, and run `tools/ball-training/train.sh`; the model it makes,
-  `code/res/ball_detector.onnx`, is used instead as soon as it is there. `ballcheck` counts what
-  the detection finds and misses on labelled photos. Step by step:
-  [docs/ball-model.md](docs/ball-model.md). Everything else (remote controller, stairs,
+  found with the model `code/res/ball_detector.onnx` (a one-class YOLOv8n from Hugging Face,
+  AGPL-3.0; on 28 photos taken for this project it found 23 of 25 balls with 1 false alarm), or,
+  when there is no model that runs, by its color and shape, which works from about 2.5 m and
+  takes any round thing of the same yellow-green (a lime, a highlighter cap) for a ball; that
+  finds 20 of the 25 and nothing on grass or faded white balls. `ballcheck` counts what the
+  detection finds and misses on labelled photos. Where the model is from, the numbers and how
+  to try another one: [docs/ball-model.md](docs/ball-model.md). Everything else (remote controller, stairs,
   watchdogs, avoidance) is the same as when following a person.
 - **Someone steps in front / people cross**: the clothes of the person being followed
   are compared every frame. If they stop looking like the target's for half a second,
