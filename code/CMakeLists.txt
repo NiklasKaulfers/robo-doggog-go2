@@ -78,6 +78,8 @@ add_library(following STATIC
         src/follow/FollowPlanner.h
         src/follow/BallPlanner.cpp
         src/follow/BallPlanner.h
+        src/follow/BallPredictor.cpp
+        src/follow/BallPredictor.h
 )
 target_link_libraries(following recognition navigation ${OpenCV_LIBS})
 
@@ -98,6 +100,11 @@ target_link_libraries(facetest recognition ${OpenCV_LIBS})
 # needs neither the robot nor the models
 add_executable(balltest tools/balltest.cpp)
 target_link_libraries(balltest following ${OpenCV_LIBS})
+
+# self-test of the ball motion estimator (position, speed and where a ball rolls to, also
+# while it is not seen) with simulated noisy sightings, needs neither the robot nor the models
+add_executable(ballpredicttest tools/ballpredicttest.cpp)
+target_link_libraries(ballpredicttest following ${OpenCV_LIBS})
 
 # runs the ball detection over photos and counts what it finds against their labels, to
 # compare the color detection with a trained model, runs without the robot

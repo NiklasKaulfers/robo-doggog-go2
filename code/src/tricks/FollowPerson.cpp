@@ -151,8 +151,12 @@ void FollowPerson::runWithMultipose() {
     // sensor failures are logged once when they start and once when they end
     bool stateStale = false;
     bool cameraFailed = false;
-    // ball mode logs when the phase changes, for the audit trail
+    // ball mode logs when the phase changes, and when the ball goes out of sight and comes
+    // back while it is followed, for the audit trail
     auto lastBallPhase = follow::BallPlanner::Phase::Waiting;
+    bool lastBallVisible = false;
+    // a detector that flickers must not fill the log with one line per missed frame
+    auto lastSightLog = std::chrono::steady_clock::now() - std::chrono::seconds(1);
 
     while (!core::Control::stopRequested) {
         // fixed period: sleep only the rest of it. A tick that overran resyncs instead of
@@ -238,10 +242,30 @@ void FollowPerson::runWithMultipose() {
         const auto now = std::chrono::steady_clock::now();
         if (!recordDir.empty()) recordFrame(ballMode ? ballFrame : detector.frame(), now);
         if (ballMode) {
-            const auto& step = ballPlanner.step(ballDetector.detect(ballFrame), ballFrame.cols, now);
+            // The measured pose goes with the picture, so it is read before the (slow) detection.
+            // The robot state is fresh here (the watchdog above stops the robot and pauses the
+            // planner when it is not). With it the planner works out where a ball that is not
+            // seen is from what the robot really did, not from what it was told: stairs and the
+            // obstacle avoidance change the speeds
+            const RobotPose ballPose {roboControl.positionX(), roboControl.positionY(), roboControl.yaw()};
+            const auto& step = ballPlanner.step(ballDetector.detect(ballFrame), ballFrame.cols, now, &ballPose);
+            const bool wasFollowing = lastBallPhase != follow::BallPlanner::Phase::Waiting;
             if (step.phase != lastBallPhase) {
                 lastBallPhase = step.phase;
                 logging::info("FollowPerson", follow::BallPlanner::phaseName(step.phase));
+            }
+            if (step.visible != lastBallVisible) {
+                lastBallVisible = step.visible;
+                // at most one line a second: the state is still tracked on every flip
+                if (now - lastSightLog >= std::chrono::seconds(1)) {
+                    if (step.visible && wasFollowing) {
+                        logging::info("FollowPerson", "ball in sight again");
+                        lastSightLog = now;
+                    } else if (!step.visible && step.phase == follow::BallPlanner::Phase::Following) {
+                        logging::info("FollowPerson", "ball out of sight, going where it should be");
+                        lastSightLog = now;
+                    }
+                }
             }
             if (!debugDir.empty()) saveDebugFrame(ballFrame, now);
             // the same drive() as for people: stair limits and obstacle avoidance apply

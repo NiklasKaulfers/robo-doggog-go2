@@ -60,13 +60,19 @@ another person, and the app warns about it when loading.
   blob and walks up to it, slowly (at most 0.4 m/s), and stops 0.5 m in front of it, it
   never pushes the ball and never walks backward. A ball has to be seen in 3 frames (a
   detector that misses it now and then, up to 0.5 s apart, is fine) before the robot
-  moves, and once one is followed a bigger blob elsewhere does not take over. The
-  detector missing the ball does not stop the robot: for 1 s it goes on toward where the
-  ball must be by now (where it was seen, shifted by the robot's own turning and walking),
-  slower and slower, and takes the ball up again without a pause when it is seen. Only
-  then, if the ball left through the side of the picture, the robot turns toward that
-  side for 1.5 s; if it vanished in the middle (reached, covered, picked up) or the time
-  is up, the robot stands still and waits for the next ball. The ball is
+  moves, and once one is followed a bigger blob elsewhere does not take over. A ball that
+  rolls is followed to where it will be in a moment, not where it was (the speed is
+  estimated from the last sightings, in the robot's odometry frame), and one the detector
+  misses (blur, rolled behind something, out of the picture) does not stop the robot: it
+  goes on toward where the ball must be by now, slower and slower, for 1 s for a ball that
+  rested and at most 3 s for one that rolled (at most about 0.6 m of walking), and takes the
+  ball up again without a pause when it is seen where it is expected. Only then, if the
+  ball probably went off to one side, the robot turns toward that side for up to 1.5 s at
+  0.3 rad/s; if it vanished in the middle (reached, covered, picked up) or the time is up,
+  the robot stands still and waits for the next ball. After the remote controller drove,
+  or when the odometry jumps, nothing is predicted until the ball is seen again. How it
+  works, the bounds and what is still open: [docs/ball-prediction.md](docs/ball-prediction.md);
+  `ballpredicttest` and `balltest` test it with a simulated ball and robot. The ball is
   found with the model `code/res/ball_detector.onnx` (a one-class YOLOv8n from Hugging Face,
   AGPL-3.0; on 28 photos taken for this project it found 23 of 25 balls with 1 false alarm), or,
   when there is no model that runs, by its color and shape, which works from about 2.5 m and
@@ -129,8 +135,9 @@ code/src/ml/          PersonDetection (a person in frame pixels), FaceRecognizer
 code/src/tracking/    TargetTracker (who to follow: tracks everyone, accumulates face/clothing
                       evidence, picks and keeps the target), CameraGeometry
 code/src/follow/      FollowPlanner (following and searching: Following, Pursue, LookAround, Sweep, GaveUp; no robot needed)
+                      BallPlanner + BallPredictor (following a tennis ball, also while it is not seen: estimated speed, where it must be; no robot needed)
 code/src/tricks/      FollowPerson (robot glue: camera, remote, watchdogs, stairs), Explore (roaming), TurnToPerson, SitStandApproach
-code/tools/           facecheck (check photos), facetest, balltest, ballcheck (ball detection on labelled photos), trackertest, appearancetest, maptest, exploretest, followtest (offline self-tests)
+code/tools/           facecheck (check photos), facetest, balltest, ballpredicttest, ballcheck (ball detection on labelled photos), trackertest, appearancetest, maptest, exploretest, followtest (offline self-tests)
 code/res/             models: movenet-multipose.tflite, face_detection_yunet_2022mar.onnx, face_detection_yunet_2023mar.onnx (fallback for OpenCV 5), face_recognition_sface_2021dec.onnx
 ```
 
