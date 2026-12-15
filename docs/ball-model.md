@@ -11,14 +11,41 @@ The app logs which one it uses (`detecting balls with the trained model ... (640
 ## The model in `res/`
 
 [RJTPP/tennis-ball-detection](https://huggingface.co/RJTPP/tennis-ball-detection) on Hugging
-Face, the file `best.onnx`, downloaded 2026-12-15 and saved as `ball_detector.onnx`:
+Face, the file `best.onnx`, downloaded 2026-12-15, **made fixed-size and simplified** (below)
+and saved as `ball_detector.onnx`:
 
 - an Ultralytics YOLOv8n export (Ultralytics 8.2.5, opset 17), one class `tennis-ball`, trained
-  at 1280 px, dynamic input size; 12.1 MB
-- sha256 `0020f0356923712947d223fcbbe053748ee862f5642c963041a6dc67ca8f910d`
+  at 1280 px; the original takes any input size, `ball_detector.onnx` only 640 x 640; 11.6 MB
+- sha256 of the download (`best.onnx`)
+  `0020f0356923712947d223fcbbe053748ee862f5642c963041a6dc67ca8f910d`, of `ball_detector.onnx`
+  `b32eeb156440dece750aafe237ca76796a26601bfb40131d427c599729ddaa9f`
 - licence **AGPL-3.0** (the model card says so). That matters if the robot's software is ever
   shared; keep the link above as the attribution
 - the model card does not say what it was trained on, nor how well it works
+
+### Why it is not the download as it is
+
+The download does not load on OpenCV 4.10 (the Jetson's):
+
+```
+[Concat]:(onnx_node!/model.11/Concat) ... Inconsistent shape for ConcatLayer
+```
+
+Its input is `batch x 3 x height x width`, all three open, and the importer of OpenCV 4.x
+needs the shapes while reading the file, so the two inputs of the first Concat of the neck
+do not match. Giving it a fixed input shape moves the failure to the detection head
+(`/model.22/Split`, a split of the constant strides 8, 16, 32 that the importer does not
+fold). `onnxsim` with a fixed input shape folds that away too:
+
+```
+pip install onnxsim onnxruntime
+onnxsim best.onnx ball_detector.onnx --overwrite-input-shape 1,3,640,640
+```
+
+The result gives 1 x 5 x 8400 on OpenCV 4.10.0 and 5.1.0. On the 28 photos it differs from
+the download (run with onnxruntime) by at most 0.003 in the box coordinates and 0.00002 in the
+score, and no detection crosses the 0.35 threshold. For another size, say 1280, use
+`1,3,1280,1280`, the app then finds the size by itself.
 
 ### How well it works here
 
@@ -33,7 +60,7 @@ Measured with `ballcheck` on the 28 labelled photos in `res/balls/` (24 with a b
 - The two it misses are tiny: 5 and 7 px radius, far away in `IMG_9134`. At 640 px a ball
   about 2 m away is only a few pixels across and farther is lost; the model was trained at 1280
   and may see farther if the app ran it at that size, but slower (the loop runs every 100 ms).
-  That has to be measured on the Jetson.
+  That has to be measured on the Jetson, with a 1280 version of the file (see above).
 - The false alarm is one ball-sized thing in `IMG_9134`. It finds nothing on the four photos
   without a ball (carpet, desk legs, boxes).
 - The color detection misses balls that are large in the picture, or blurred, and is fooled by
@@ -93,7 +120,9 @@ logs `detecting balls with the trained model ball_detector.onnx (640 px)`. If it
 
 An **Ultralytics YOLO detector** (YOLOv8 / YOLO11) exported to **ONNX** without NMS inside:
 output `1 x (4 + classes) x N`, or the transposed. One class for the ball. The input size, a
-multiple of 32, is found by trying 640 first, then 960, 1280 and smaller ones. A model with the
+multiple of 32, is found by trying 640 first, then 960, 1280 and smaller ones.
+**For OpenCV 4.x the input size must be fixed and the model simplified** (`onnxsim`, see above),
+a straight Ultralytics export with a dynamic size fails to load there. A model with the
 stock 80 COCO classes also works, its class "sports ball" is used, but it is only a baseline: on
 15 public photos of tennis balls it found a ball in 1, the color detection in 8.
 
@@ -101,6 +130,9 @@ stock 80 COCO classes also works, its class "sports ball" is used, but it is onl
 
 - The model on the 28 photos above (numbers there), loaded the way the app loads it, on OpenCV
   5.1.0 on a Mac.
+- Loading and running `ball_detector.onnx` on OpenCV 4.10.0 (the `opencv-python-headless` build,
+  on a Mac), its output against the download's under onnxruntime on the same 28 photos (see
+  above). Not yet on the Jetson's own OpenCV 4.10.0 build.
 - The color detection on 15 public photos of tennis balls from Wikimedia Commons (unlabeled,
   looked at by eye: a ball in 8, every circle on a ball, no false alarms), and on drawn balls of
   every size and drawn things that are not balls (`balltest`).
