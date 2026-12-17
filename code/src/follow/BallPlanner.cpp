@@ -13,7 +13,7 @@ using robo::sdk::tracking::CameraGeometry;
 using robo::sdk::tracking::RobotPose;
 namespace ml = robo::sdk::ml;
 
-// rad/s of turning per rad of bearing, and m/s of walking per m of distance beyond STOP_DISTANCE
+// rad/s of turning per rad of bearing, and m/s of walking per m of distance (the walk tapers off as the ball is reached)
 static constexpr float TURN_GAIN = 1.0f;
 static constexpr float DISTANCE_GAIN = 0.5f;
 // a ball this close to straight ahead (rad) is not turned toward, the robot would twitch
@@ -31,6 +31,30 @@ static constexpr float SAME_BALL_GATE = 0.25f;
 // near where the ball was are a ball that really went somewhere else: it was hit
 static constexpr float PICTURE_REGAIN_SECONDS = 0.5f;
 static constexpr int REJECTIONS_BEFORE_RESTART = 2;
+// The picture match reaches farther than SAME_BALL_GATE for a ball close by: as far as it can
+// roll at PICTURE_MATCH_SPEED since it was last seen, but over no more than this time (s), one
+// picture at 10 a second. That is 0.2 m: farther than SAME_BALL_GATE only for a ball closer
+// than about 0.35 m. One that was not seen for longer can be anywhere, a blob off to a side is
+// not taken for it. It was 0.2 s (and 4 m/s): at 5 pictures a second a blob 0.55 to 0.6 rad
+// beside a ball 0.45 m away was taken for it, and the robot ran to within 0.03 m of the ball
+// (balltest S15)
+static constexpr float PICTURE_REACH_SECONDS = 0.1f;
+// How fast (m/s) a ball is taken to roll for the picture match: how far it reaches (above), and
+// whether a sighting the estimate turned down is a place to look for the ball near (remember()).
+// Lower than MAX_BALL_SPEED: with 4 m/s over 0.2 s a blob 0.6 rad to the side of a ball 0.7 m
+// away, or two blobs one after the other, each 0.4 rad from the one before (at 5 pictures a
+// second), were taken for the ball (balltest S15). Balls faster than this are not found
+// again by the picture match when the estimate loses them (see Known limits in
+// docs/ball-prediction.md)
+static constexpr float PICTURE_MATCH_SPEED = 2.0f;
+// Two pictures are taken for the same ball that moved (and the estimate is started again from
+// both, with the speed they show) only when it got no farther than a ball rolls (MAX_BALL_SPEED)
+// in the time between, and its size changed by no more than this factor (plus what rolling
+// that far explains), see howMoved(). A stray blob or a second ball beside a resting ball, or a
+// wrong size, would otherwise become a ball that rolls fast, and the robot would lead it. 1.8:
+// the sizes are noisy (a ball 1.2 m away was seen as 1.0 to 1.4 m in the simulation), a wrong
+// size is about twice the distance
+static constexpr float SAME_BALL_SIZE_RATIO = 1.8f;
 // yaw speed (rad/s) while looking for a ball that left the picture
 static constexpr float LOST_TURN_SPEED = 0.3f;
 // a ball is only looked for to a side when it was this far (rad) off the middle of the
@@ -58,7 +82,8 @@ static void approach(float bearing, float distance, float& x, float& z) {
     x = z = 0;
     if (std::abs(bearing) >= BEARING_DEADBAND)
         z = std::clamp(TURN_GAIN * bearing, -BallPlanner::MAX_YAW_SPEED, BallPlanner::MAX_YAW_SPEED);
-    // never backward, and not at all when the ball is not roughly ahead
+    // never backward, and not at all when the ball is not roughly ahead. The speed tapers
+    // off with the distance, so the robot slows down as it reaches the ball
     if (std::abs(bearing) < TURN_FIRST_ANGLE && distance > BallPlanner::STOP_DISTANCE) {
         const float ahead = 1 - std::abs(bearing) / TURN_FIRST_ANGLE;
         x = std::clamp(DISTANCE_GAIN * (distance - BallPlanner::STOP_DISTANCE), 0.0f, BallPlanner::MAX_FORWARD_SPEED) * ahead;
@@ -75,9 +100,37 @@ static BallPredictor::Sighting sightingOf(const ml::Ball& ball, int frameWidth) 
                                    ball.radius, frameWidth);
 }
 
+namespace {
+// how a sighting can be the same ball as one before it: it can (Same), only its size cannot (a
+// wrong size, or another ball in the same direction), or it is somewhere else in the picture
+// than the ball can have got to (Place: a blob beside it, or another ball)
+enum class Moved { Same, Size, Place };
+}
+
+// How can sighting b, seconds after sighting a, be the same ball? Across the line of sight the
+// bearings tell how far it moved (at the nearer of the two distances, less what the noise of
+// the bearing can make), along it the distances do (less what their noise can make), and the
+// size may not have changed by more than SAME_BALL_SIZE_RATIO plus what rolling explains. All
+// of it no farther than a ball rolls (at speed, MAX_BALL_SPEED unless told) in the time
+static Moved howMoved(const BallPredictor::Sighting& a, const RobotPose& poseA, const BallPredictor::Sighting& b, const RobotPose& poseB,
+                      float seconds, float speed = BallPredictor::MAX_BALL_SPEED) {
+    if (!(seconds > 0) || !(a.distance > 0) || !(b.distance > 0)) return Moved::Place;
+    const float reach = speed * seconds;
+    const float nearer = std::min(a.distance, b.distance), farther = std::max(a.distance, b.distance);
+    const float angleA = poseA.yaw + a.bearing, angleB = poseB.yaw + b.bearing;
+    const float dx = poseB.x + nearer * std::cos(angleB) - (poseA.x + nearer * std::cos(angleA));
+    const float dy = poseB.y + nearer * std::sin(angleB) - (poseA.y + nearer * std::sin(angleA));
+    const float across = std::max(std::hypot(dx, dy) - 2 * nearer * std::hypot(a.bearingSigma, b.bearingSigma), 0.0f);
+    if (!(across <= reach)) return Moved::Place;
+    const float along = std::max(farther - nearer - 2 * std::hypot(a.rangeSigma, b.rangeSigma), 0.0f);
+    if (!(farther <= SAME_BALL_SIZE_RATIO * nearer + reach) || !(std::hypot(across, along) <= reach)) return Moved::Size;
+    return Moved::Same;
+}
+
 // Where to steer for a ball that rolls: where it will be in a moment (later), but no farther
-// from where it is now than MAX_LEAD_DISTANCE. A bad speed estimate must not send the robot
-// far off
+// from where it is now than MAX_LEAD_DISTANCE: a bad speed estimate must not send the robot far
+// off. How far ahead is up to step(): distance / INTERCEPT_SPEED, at most MAX_LEAD_SECONDS, so
+// only a ball closer than 0.3 m gets a shorter lead (with STOP_DISTANCE 0)
 static Aim leadAim(const BallPredictor::Estimate& now, const BallPredictor::Estimate& later) {
     const cv::Vec2f from(now.distance * std::cos(now.bearing), now.distance * std::sin(now.bearing));
     const cv::Vec2f to(later.distance * std::cos(later.bearing), later.distance * std::sin(later.bearing));
@@ -99,12 +152,15 @@ static void describe(const BallPredictor::Estimate& ball, BallPlanner::Step& ste
 // the speeds toward the aim, for a ball that is where the estimate has it
 static void steer(const BallPredictor::Estimate& ball, const Aim& aim, BallPlanner::Step& step) {
     describe(ball, step);
+    // right at the robot the direction is not turned toward (the ball is at the nose, its
+    // bearing jumps with the slightest error, and the distances are to the robot's origin, not
+    // to the camera): the robot only walks on, slowly. But only when the ball is roughly ahead:
+    // one off to a side or behind is not walked toward (approach() does not walk beyond
+    // TURN_FIRST_ANGLE), the robot stands
     step.aimBearing = aim.bearing;
     step.aimDistance = aim.distance;
     approach(aim.bearing, aim.distance, step.x, step.z);
-    // a ball that is inside the stopping distance already is never walked up to, whatever
-    // the aim says: a ball that rolls toward the robot, or that stopped, is not run into
-    if (ball.distance <= BallPlanner::STOP_DISTANCE) step.x = 0;
+    if (aim.distance < NEAR_AIM) step.z = 0;
 }
 
 const char* BallPlanner::phaseName(Phase phase) {
@@ -150,17 +206,37 @@ const ml::Ball* BallPlanner::pick(const std::vector<ml::Ball>& balls, int frameW
     // one counts as a frame in which the ball was not seen, the estimate goes on. Only when it
     // turns down the next one near the same place too, it starts again from it
     if (!best && hasTracked && (!predictor.active() || unseenSeconds <= PICTURE_REGAIN_SECONDS)) {
-        float closest = SAME_BALL_GATE * frameWidth;
+        // Near where it was last taken in, in the picture (SAME_BALL_GATE of the width). And
+        // near where it was last seen (taken in, or turned down a frame ago if that can have been
+        // the same ball, moved: a blob beside the ball must not be a step from which the next
+        // blob is reached), in the direction from the robot with the robot's own turning taken
+        // out: within SAME_BALL_GATE of the field of view, or as far as the ball can roll in the
+        // time (PICTURE_MATCH_SPEED) at the distance it was last seen at (a ball hit or kicked right in front of the
+        // robot). Not at the distance of the sighting looked at: a big blob close by would reach
+        // across almost the whole picture
+        const bool sinceSeen = hasLastSeen && (lastSeenTaken || lastSeenMoved) && sinceLastSeen > 0;
+        float closest = 1;
         for (const auto& ball : balls) {
-            const float distance = static_cast<float>(cv::norm(ball.center - tracked.center));
+            float distance = static_cast<float>(cv::norm(ball.center - tracked.center)) / (SAME_BALL_GATE * frameWidth);
+            if (sinceSeen) {
+                const auto sighting = sightingOf(ball, frameWidth);
+                const float turned = CameraGeometry::wrapAngle(pose.yaw + sighting.bearing - lastSightingPose.yaw - lastSighting.bearing);
+                const float rolled = PICTURE_MATCH_SPEED * std::min(sinceLastSeen, PICTURE_REACH_SECONDS);
+                const float reach = std::max(SAME_BALL_GATE * CameraGeometry::FOV, std::atan(rolled / std::max(lastSighting.distance, 0.05f)));
+                distance = std::min(distance, std::abs(turned) / reach);
+            }
             if (distance < closest) {
                 closest = distance;
                 best = &ball;
             }
         }
-        if (best && predictor.active() && rejectedInARow + 1 < REJECTIONS_BEFORE_RESTART) {
+        // The first one is doubtful while a ball is followed: step() keeps it in mind but does
+        // not follow it. A ball that is not followed yet has an estimate of a frame or two,
+        // there is nothing to keep: it starts again from the two pictures at once (a ball that
+        // comes into the picture fast must not need more frames to be confirmed)
+        if (best && predictor.active() && current.phase != Phase::Waiting && rejectedInARow + 1 < REJECTIONS_BEFORE_RESTART) {
             match = Match::Doubtful;
-            return nullptr;
+            return best;
         }
         if (best) match = Match::Picture;
     }
@@ -209,6 +285,40 @@ void BallPlanner::updatePose(const RobotPose* odometry, float dt) {
 void BallPlanner::dropEstimate() {
     predictor.reset();
     rejectedInARow = 0;
+    // the pose it was seen from is in the frame of the estimate
+    hasLastSeen = false;
+    lastSeenTaken = false;
+    lastSeenMoved = false;
+    unconfirmedRestart = false;
+}
+
+void BallPlanner::remember(const BallPredictor::Sighting& sighting, bool taken) {
+    lastSeenTaken = taken;
+    // A place to look for the ball near (pick()) if it can be the same ball as the last one,
+    // rolled at no more than PICTURE_MATCH_SPEED. A wrong size changes the distance, not where
+    // the ball is in the picture: a sighting whose size does not fit is still such a place, if
+    // it is in about the same direction (SAME_BALL_GATE of the field of view). One far to a side
+    // whose size does not fit either is something else (a big blob close by)
+    if (hasLastSeen) {
+        const Moved how = howMoved(lastSighting, lastSightingPose, sighting, pose, sinceLastSeen, PICTURE_MATCH_SPEED);
+        const float turned = CameraGeometry::wrapAngle(pose.yaw + sighting.bearing - lastSightingPose.yaw - lastSighting.bearing);
+        lastSeenMoved = how == Moved::Same || (how == Moved::Size && std::abs(turned) <= SAME_BALL_GATE * CameraGeometry::FOV);
+    } else {
+        lastSeenMoved = false;
+    }
+    hasLastSeen = true;
+    lastSighting = sighting;
+    lastSightingPose = pose;
+    sinceLastSeen = 0;
+}
+
+BallPredictor::Estimate BallPlanner::estimateNow() const {
+    BallPredictor::Estimate estimate = predictor.now(pose);
+    if (unconfirmedRestart) {
+        estimate.moving = false;
+        estimate.speed = 0;
+    }
+    return estimate;
 }
 
 void BallPlanner::forget() {
@@ -233,37 +343,116 @@ const BallPlanner::Step& BallPlanner::step(const std::vector<ml::Ball>& balls, i
     // to where the robot is
     updatePose(odometry, dt);
     predictor.advance(dt);
+    if (hasLastSeen) sinceLastSeen += dt;
+    if (unconfirmedRestart) sinceRestartSecond += dt;
 
     Match match = Match::None;
     const ml::Ball* ball = frameWidth > 0 ? pick(balls, frameWidth, match) : nullptr;
 
     current = Step();
-    // a sighting that the estimate turned down once is not taken in, this frame has no ball
-    if (match == Match::Doubtful) rejectedInARow++;
+    // a sighting that the estimate turned down once is not taken in, this frame has no ball.
+    // It is kept in mind, see below
+    if (match == Match::Doubtful) {
+        rejectedInARow++;
+        remember(sightingOf(*ball, frameWidth), false);
+        ball = nullptr;
+    }
+    // The estimate turned down the ball where it was a moment ago in the picture. If the last
+    // picture and this one can be the same ball that moved, it moved in a way the estimate did
+    // not expect (it came in fast, or was hit): see below. If not (a blob beside it, a wrong
+    // size), a ball that is not followed yet is not started over from it: the frame counts as
+    // one without the ball
+    const bool picture = match == Match::Picture && predictor.active() && hasLastSeen;
+    const bool moved = picture && ball && howMoved(lastSighting, lastSightingPose, sightingOf(*ball, frameWidth), pose, sinceLastSeen) == Moved::Same;
+    if (picture && !moved && !engaged) ball = nullptr;
+    // The estimate was started again from two pictures, and takes this one in, but it is not
+    // where that ball can have got to. A wrong size: the frame counts as one without the ball.
+    // The ball, after the two were a blob and the ball: it starts again from it, at rest. It is
+    // compared with the second of the two pictures, not the last one seen: a sighting turned
+    // down in between (Doubtful) is not one of them
+    bool jumped = false;
+    if (ball && match == Match::Estimate && unconfirmedRestart) {
+        const auto sighting = sightingOf(*ball, frameWidth);
+        const Moved how = howMoved(restartSecond, restartSecondPose, sighting, pose, sinceRestartSecond);
+        if (how == Moved::Size) {
+            ball = nullptr;
+        } else if (how == Moved::Place) {
+            jumped = true;
+        } else {
+            // The ball has to go on the way the two pictures said. A blob and then the ball again
+            // are two pictures that say it moved, the third says it is back: that was no ball
+            // that moved. The three are compared at the distance of this one (the bearings are
+            // good, the distances are not): the speed from the last picture to this one is the
+            // one of the two pictures, give or take half of it and the noise of the bearings
+            const float at = sighting.distance;
+            const auto place = [at](const BallPredictor::Sighting& s, const RobotPose& p) {
+                const float angle = p.yaw + s.bearing;
+                return cv::Vec2f(p.x + at * std::cos(angle), p.y + at * std::sin(angle));
+            };
+            const cv::Vec2f before = (place(restartSecond, restartSecondPose) - place(restartSighting, restartPose)) / restartSeconds;
+            const cv::Vec2f since = (place(sighting, pose) - place(restartSecond, restartSecondPose)) / sinceRestartSecond;
+            const float noise = std::sqrt(2.0f) * sighting.bearingSigma * at / sinceRestartSecond;
+            jumped = !(cv::norm(since - before) <= 0.5 * cv::norm(before) + noise);
+        }
+    }
     if (ball) {
         // one steady ball; once followed it stays confirmed
         seenInARow = engaged ? CONFIRM_FRAMES : (match != Match::None ? seenInARow + 1 : 1);
         const auto sighting = sightingOf(*ball, frameWidth);
-        if (match == Match::Estimate) {
+        if (jumped) {
+            dropEstimate();
+            predictor.start(sighting, pose);
+        } else if (match == Match::Estimate) {
+            // a ball started again from two pictures is a ball that moves once the estimate
+            // takes the next one in where it expected it (see above)
+            unconfirmedRestart = false;
             predictor.correct(sighting, pose);
             rejectedInARow = 0;
+        } else if (moved) {
+            // It starts again from the last picture and this one, with the speed they show, so
+            // it does not take a fast ball for one that rests and lose it again in the next
+            // frame. Until the next picture is where that speed says, it is not led and not
+            // taken for one that rolls (two pictures may still be a blob and the ball)
+            const auto before = lastSighting;
+            const auto from = lastSightingPose;
+            const float seconds = sinceLastSeen;
+            dropEstimate();
+            predictor.start(before, from, BallPredictor::MOVED_SPEED_SIGMA);
+            predictor.advance(seconds);
+            predictor.correct(sighting, pose);
+            if (!predictor.active()) {
+                predictor.start(sighting, pose);
+            } else {
+                unconfirmedRestart = true;
+                restartSighting = before;
+                restartPose = from;
+                restartSeconds = seconds;
+                restartSecond = sighting;
+                restartSecondPose = pose;
+                sinceRestartSecond = 0;
+            }
         } else {
             dropEstimate();
             predictor.start(sighting, pose);
         }
+        remember(sighting, true);
         tracked = *ball;
         hasTracked = true;
         predictable = predictor.active();
         unseenSeconds = 0;
-        const auto estimate = predictor.now(pose);
+        const auto estimate = estimateNow();
         wasMoving = estimate.moving;
         sigmaAtSight = estimate.sigma;
         leftSide = sideOf(sighting.bearing);
 
-        if (seenInARow >= CONFIRM_FRAMES) {
+        // A ball that is not followed yet is not followed from a frame in which its estimate was
+        // just started again from two pictures that are not confirmed (see above): the two may
+        // be the ball and a blob beside it, and the estimate goes on with the speed they show.
+        // It is followed once the next picture says they were the same ball, one picture later
+        if (seenInARow >= CONFIRM_FRAMES && (engaged || !unconfirmedRestart)) {
             // A ball that rests is walked up to. One that rolls is met where it will be by
             // the time the robot gets there, about as long as it takes to close the distance
-            // to the stopping distance at INTERCEPT_SPEED
+            // to the stopping distance (0: to the ball) at INTERCEPT_SPEED
             Aim aim {estimate.bearing, estimate.distance};
             if (estimate.moving) {
                 const float lead = std::clamp((estimate.distance - STOP_DISTANCE) / INTERCEPT_SPEED, 0.0f, MAX_LEAD_SECONDS);
@@ -289,14 +478,13 @@ const BallPlanner::Step& BallPlanner::step(const std::vector<ml::Ball>& balls, i
     // the longer it is not seen, so the camera sees it again. Only when it is known where
     // that is (not after the remote controller drove, which moved the robot)
     const bool known = predictor.active();
-    const BallPredictor::Estimate estimate = predictor.now(pose);
+    const BallPredictor::Estimate estimate = estimateNow();
     const float limit = known && predictable && frameWidth > 0 ? (wasMoving ? MAX_CHASE_SECONDS : HOLD_SECONDS) : 0.0f;
     if (unseenSeconds < limit) {
         // as likely as the time is short, and the position is as sure as it was
         const float confidence = std::clamp(std::min(1 - unseenSeconds / limit, 1 - (estimate.sigma - sigmaAtSight) / SIGMA_GROWTH_LIMIT), 0.0f, 1.0f);
         if (confidence > 0) {
-            // right at the robot the direction means nothing, the robot would twitch
-            Aim aim {estimate.distance < NEAR_AIM ? 0.0f : estimate.bearing, estimate.distance};
+            Aim aim {estimate.bearing, estimate.distance};
             current.phase = Phase::Following;
             steer(estimate, aim, current);
             current.x *= confidence;

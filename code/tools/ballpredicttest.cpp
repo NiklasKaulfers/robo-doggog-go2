@@ -395,7 +395,7 @@ static void testTeleport() {
         if (!p.active()) p.start(s, ORIGIN); else p.correct(s, ORIGIN);
         fastest = std::max(fastest, std::hypot(velocity(p).x, velocity(p).y));
     }
-    check(fastest <= BallPredictor::MAX_BALL_SPEED + 1e-3f, "sightings jumping around: speed at most " + num(fastest) + " m/s (limit 2.0)");
+    check(fastest <= BallPredictor::MAX_BALL_SPEED + 1e-3f, "sightings jumping around: speed at most " + num(fastest) + " m/s (limit " + num(BallPredictor::MAX_BALL_SPEED, 1) + ")");
 }
 
 // 9. angles that wrap around
@@ -476,6 +476,36 @@ static void testReset() {
     check(distanceBetween(where(p), cv::Point2f(1, -1)) < 0.01f && std::hypot(velocity(p).x, velocity(p).y) < 1e-4f, "reset: a new ball starts at rest where it is seen");
 }
 
+// 11. a ball known to move: the planner starts the estimate again from the last two pictures of a
+// ball that the estimate turned down (it came into the picture fast, or was hit), with
+// MOVED_SPEED_SIGMA of doubt about its speed instead of START_SPEED_SIGMA. From two pictures
+// 0.2 s apart (two frames of the planner's 10 a second) it has to know that the ball rolls and
+// about half of how fast or more (without noise it is 1.15 of 1.5 m/s, the next pictures teach
+// it the rest); with the doubt of a new ball it would think it hardly moves. A ball that
+// rests, started the same way, must not be taken for one that rolls
+static void testStartMoving() {
+    const auto across = [](float t) { return cv::Point2f(1.0f, -0.5f + 1.5f * t); };
+    const int gap = 6;   // frames between the two pictures, 0.2 s
+    const auto startedFrom = [&](float speedSigma, const std::function<cv::Point2f(float)>& truth, BallPredictor& p) {
+        Camera camera(seed);
+        p.start(camera.see(truth(0), ORIGIN, 0), ORIGIN, speedSigma);
+        p.advance(gap * DT);
+        p.correct(camera.see(truth(gap * DT), ORIGIN, 0), ORIGIN);
+    };
+    BallPredictor moved, plain, resting;
+    startedFrom(BallPredictor::MOVED_SPEED_SIGMA, across, moved);
+    startedFrom(BallPredictor::START_SPEED_SIGMA, across, plain);
+    const float vyMoved = velocity(moved).y, vyPlain = velocity(plain).y;
+    check(vyMoved > 0.7f && moved.now(ORIGIN).moving,
+          "a ball known to move, rolling across at 1.5 m/s 1 m away, from two pictures 0.2 s apart: sideways speed " + num(vyMoved) +
+          " m/s (limit 0.7) and moving");
+    check(vyPlain < 0.5f, "  with the doubt of a new ball it would be " + num(vyPlain) + " m/s (" + (plain.now(ORIGIN).moving ? "" : "not ") +
+          "moving, limit 0.5): it lags far behind the ball, and the planner's gate turns the next pictures of a fast ball down (balltest S12)");
+    startedFrom(BallPredictor::MOVED_SPEED_SIGMA, [](float) { return cv::Point2f(1.5f, 0.3f); }, resting);
+    check(!resting.now(ORIGIN).moving, "  a resting ball 1.5 m away started the same way is not taken for one that moves (its speed is " +
+          num(std::hypot(velocity(resting).x, velocity(resting).y)) + " m/s, but not sure)");
+}
+
 int main() {
     for (const unsigned s : SEEDS) {
         seed = s;
@@ -492,6 +522,7 @@ int main() {
         testTeleport();
         testAngleWrap();
         testReset();
+        testStartMoving();
         std::cout << "seed " << seed << ": " << (passed - passedBefore) << " passed, " << (failures - failedBefore) << " failed" << std::endl;
     }
     std::cout << (failures == 0 ? "all checks passed" : std::to_string(failures) + " checks FAILED") << " (" << passed << " passed)" << std::endl;

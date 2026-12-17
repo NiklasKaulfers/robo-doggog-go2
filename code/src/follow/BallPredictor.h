@@ -89,6 +89,11 @@ public:
     static constexpr float Q_PER_SPEED = 0.0f;
     // a ball seen the first time may move this fast (m/s, standard deviation)
     static constexpr float START_SPEED_SIGMA = 0.3f;
+    // ... and one that is known to have moved (the estimate turned down where it was seen: it
+    // was hit, or it came into the picture already rolling fast; BallPlanner starts it again
+    // from the last two pictures): it may roll at up to MAX_BALL_SPEED, the velocity is learned
+    // from the second picture (see start())
+    static constexpr float MOVED_SPEED_SIGMA = 1.0f;
     // the bearing is good to this (rad)
     static constexpr float BEARING_SIGMA = 0.02f;
     // the distance is off by this fraction of itself, plus what the size in pixels is off by
@@ -102,8 +107,12 @@ public:
     static constexpr float RANGE_DEBIAS = 1.0f;
     // the pose of the robot (odometry) is off by this much (m)
     static constexpr float POSE_SIGMA = 0.03f;
-    // a ball does not roll faster than this (m/s), the speed estimate is clamped to it
-    static constexpr float MAX_BALL_SPEED = 2.0f;
+    // a ball does not roll faster than this (m/s), the speed estimate is clamped to it. A kicked
+    // ball can be faster than 2 m/s (it was 2; balltest S12 tries up to 4). BallPlanner also uses
+    // it for how far apart two pictures may be to start the estimate again from both. Only the
+    // estimate of the ball is clamped: what the robot does is bounded by the planner's own
+    // limits (MAX_FORWARD_SPEED, MAX_YAW_SPEED, MAX_LEAD_DISTANCE), not by this
+    static constexpr float MAX_BALL_SPEED = 4.0f;
     // a ball is moving when it is faster than this (m/s) and a speed that large is not just
     // noise (the squared distance of the velocity from 0 in standard deviations is at least
     // MOVING_CHI2, 99 percent for two degrees of freedom)
@@ -136,8 +145,11 @@ public:
     // there is a ball
     bool active() const { return started; }
 
-    // the first sighting of a ball, taken at robot. Its speed is not known (START_SPEED_SIGMA)
-    void start(const Sighting& sighting, const Pose& robot);
+    // the first sighting of a ball, taken at robot. Its speed is not known: it is 0, give or
+    // take speedSigma (m/s, START_SPEED_SIGMA for a ball that may well be resting,
+    // MOVED_SPEED_SIGMA for one known to move, which then learns its speed from the next
+    // sighting instead of taking seconds to)
+    void start(const Sighting& sighting, const Pose& robot, float speedSigma = START_SPEED_SIGMA);
     // dt seconds pass, the estimate moves on and gets less certain. Call it every frame, the
     // ball is seen or not, before accepts() and correct()
     void advance(float dt);

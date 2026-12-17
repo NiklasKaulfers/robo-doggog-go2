@@ -137,8 +137,9 @@ void BallPredictor::reset() {
     covariance = cv::Matx44f::zeros();
 }
 
-void BallPredictor::start(const Sighting& sighting, const Pose& robot) {
+void BallPredictor::start(const Sighting& sighting, const Pose& robot, float speedSigma) {
     if (!usable(sighting, robot)) return;
+    if (!std::isfinite(speedSigma) || speedSigma <= 0) speedSigma = START_SPEED_SIGMA;
     const cv::Vec2f position = worldOf(sighting, robot);
     const cv::Matx22f noise = noiseOf(sighting, robot, sighting.distance);
     state = cv::Vec4f(position[0], position[1], 0, 0);
@@ -146,7 +147,7 @@ void BallPredictor::start(const Sighting& sighting, const Pose& robot) {
     for (int i = 0; i < 2; i++) {
         for (int j = 0; j < 2; j++) covariance(i, j) = noise(i, j);
     }
-    covariance(2, 2) = covariance(3, 3) = START_SPEED_SIGMA * START_SPEED_SIGMA;
+    covariance(2, 2) = covariance(3, 3) = speedSigma * speedSigma;
     sinceSighting = 0;
     started = true;
 }

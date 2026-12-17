@@ -10,16 +10,16 @@
 
 namespace robo::sdk::follow {
 
-// Decides how the robot follows a tennis ball: turn toward it, walk up to it and stop a
-// little before it. Used when there are no photos of a person to follow. Needs no robot
+// Decides how the robot follows a tennis ball: turn toward it and walk up to it
+// (STOP_DISTANCE, 0: right up to it, no waiting in front of it). Used when there are no photos of a person to follow. Needs no robot
 // (detections, the robot's pose and time are passed in), so it can be tested with a simulated
 // one. Not thread safe, call from one thread.
 //
 // Phases:  Waiting -> Following -> Lost -> Waiting
 //  - Waiting: no ball, or one that was not seen steadily yet (CONFIRM_FRAMES sightings, a few
 //    missed frames in between are fine). Stands still
-//  - Following: turns toward the ball, walks forward when it is roughly ahead, stops at
-//    the stopping distance. Never walks backward. A ball that rolls is not steered to where
+//  - Following: turns toward the ball, walks forward when it is roughly ahead, more
+//    slowly the closer it gets (and not at all at the stopping distance, if that is set). Never walks backward. A ball that rolls is not steered to where
 //    it is but to where it will be in a moment (up to MAX_LEAD_SECONDS ahead, a BallPredictor
 //    works out where from the last sightings), so the robot meets it instead of running behind
 //    it. A ball that is not detected (blur, a glare, it left the picture, it rolled behind
@@ -75,8 +75,10 @@ public:
     static constexpr float CONFIRM_GAP_SECONDS = 0.5f;
     // tennis balls are 6.7 cm across
     static constexpr float BALL_DIAMETER = 0.067f;
-    // the robot stops this far from the ball, it is never pushed
-    static constexpr float STOP_DISTANCE = 0.5f;
+    // the robot stops this far from the ball: 0, it walks right up to it (and may nudge it).
+    // Its speed tapers off with the distance, and the ball is not waited in front of: once
+    // it is reached it disappears from the picture and the unseen chase ends it
+    static constexpr float STOP_DISTANCE = 0.0f;
     static constexpr float MAX_FORWARD_SPEED = 0.4f;
     static constexpr float MAX_YAW_SPEED = 0.6f;
     // how long a ball that rested and is not detected is assumed to still be there: the robot
@@ -150,6 +152,33 @@ private:
     // frames in a row, since the ball was last taken into the estimate, in which a ball near
     // where it was in the picture was turned down by the estimate (see pick())
     int rejectedInARow = 0;
+    // the ball as it was last seen in a picture, whether the estimate took it in or turned it
+    // down: the sighting, the pose it was seen from, and how long ago that was (s). When the estimate has to start again from a sighting (see pick()), it
+    // starts from these two pictures, with the speed they show: a ball that came into the
+    // picture fast, or was hit, is not taken for one that rests (and lost again in the next
+    // frame, because it is not where a resting ball would be)
+    bool hasLastSeen = false;
+    BallPredictor::Sighting lastSighting;
+    tracking::RobotPose lastSightingPose;
+    float sinceLastSeen = 0;
+    // the estimate took the last picture in, or it can be the same ball as the one before it,
+    // moved (see howMoved() in BallPlanner.cpp): only then is it a place pick() looks for the
+    // ball near
+    bool lastSeenTaken = false;
+    bool lastSeenMoved = false;
+    // the estimate was started again from two pictures and has not yet taken in a sighting that
+    // goes on the way the two said: it is not taken for a ball that rolls (no lead, a chase of
+    // HOLD_SECONDS) until then. A sighting that does not go on that way starts it again at rest
+    // (the two were a blob and the ball). A ball that is not followed yet is not followed while
+    // its estimate is such a restart. The first of the two pictures, the pose it was seen from,
+    // and the time between the two; the second, its pose, and the time since it
+    bool unconfirmedRestart = false;
+    BallPredictor::Sighting restartSighting;
+    tracking::RobotPose restartPose;
+    float restartSeconds = 0;
+    BallPredictor::Sighting restartSecond;
+    tracking::RobotPose restartSecondPose;
+    float sinceRestartSecond = 0;
     // sightings of a ball that is not confirmed yet
     int seenInARow = 0;
     // which way the ball left the picture: +1 left, -1 right, 0 it didn't (or isn't known)
@@ -160,9 +189,14 @@ private:
     Clock::time_point lastTime;
 
     // how pick() found the ball: none (no ball in the frame, or not the one followed), where
-    // the estimate has it, only where it was in the picture a moment ago (the estimate is
-    // dropped, or the ball moved in a way it did not expect twice in a row: see pick()), or
-    // doubtful (the estimate turns it down once, the frame counts as one without the ball)
+    // the estimate has it, only where it was in the picture a moment ago (last taken in, or
+    // turned down a frame ago; the estimate is dropped, or the ball moved in a way it did not
+    // expect twice in a row, or once while the ball is not confirmed yet: see pick()), or
+    // doubtful (the estimate turns it down once while a ball is followed, the frame counts as
+    // one without the ball). A Picture match with an estimate starts it again from the last
+    // two pictures (see hasLastSeen) when they can be the same ball that moved (howMoved() in
+    // BallPlanner.cpp: no faster than MAX_BALL_SPEED, about the same size); when they cannot, a
+    // ball that is not followed yet counts the frame as one without it
     enum class Match { None, Estimate, Picture, Doubtful };
 
     // the ball to follow in this frame, null if none; match: it is the one seen last
@@ -172,6 +206,12 @@ private:
     void updatePose(const tracking::RobotPose* odometry, float dt);
     // drops the estimate of where the ball is (the pictures it was made from stay as they were)
     void dropEstimate();
+    // the ball now, relative to the robot, as the estimate has it (not moving while
+    // unconfirmedRestart)
+    BallPredictor::Estimate estimateNow() const;
+    // keeps this sighting of the ball in mind as the last one (see hasLastSeen)
+    // (taken: the estimate took it in)
+    void remember(const BallPredictor::Sighting& sighting, bool taken);
     // forgets the ball
     void forget();
 };

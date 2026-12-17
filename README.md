@@ -57,8 +57,9 @@ another person, and the app warns about it when loading.
   target for the whole run: if they are lost before anything was learned about them,
   the robot does not pick a new "first person", only the operator reset does.
 - **Tennis ball** (no photos, or `--balls`): the robot turns toward a yellow-green round
-  blob and walks up to it, slowly (at most 0.4 m/s), and stops 0.5 m in front of it, it
-  never pushes the ball and never walks backward. A ball has to be seen in 3 frames (a
+  blob and walks up to it, slowly (at most 0.4 m/s, slower the closer it gets), right up to the
+  ball (no waiting in front of it, it may nudge it), and never walks backward. Obstacle avoidance
+  and the remote controller apply as always. A ball has to be seen in 3 frames (a
   detector that misses it now and then, up to 0.5 s apart, is fine) before the robot
   moves, and once one is followed a bigger blob elsewhere does not take over. A ball that
   rolls is followed to where it will be in a moment, not where it was (the speed is
@@ -66,7 +67,12 @@ another person, and the app warns about it when loading.
   misses (blur, rolled behind something, out of the picture) does not stop the robot: it
   goes on toward where the ball must be by now, slower and slower, for 1 s for a ball that
   rested and at most 3 s for one that rolled (at most about 0.6 m of walking), and takes the
-  ball up again without a pause when it is seen where it is expected. Only then, if the
+  ball up again without a pause when it is seen where it is expected. A ball that passes
+  quickly, or is kicked, is not taken for one at rest: the speed it shows in the last two
+  pictures is used, so the robot keeps turning after it (only if the two can be the same
+  ball, and it is not led, nor followed when it was not followed yet, before a third picture
+  agrees: a blob beside a resting ball does not make it a fast one; balls faster than about
+  2 m/s are often not followed). Only then, if the
   ball probably went off to one side, the robot turns toward that side for up to 1.5 s at
   0.3 rad/s; if it vanished in the middle (reached, covered, picked up) or the time is up,
   the robot stands still and waits for the next ball. After the remote controller drove,
